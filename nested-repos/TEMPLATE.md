@@ -17,7 +17,8 @@
 - **小仓**：
   - `<path/a>/`：团队仓，工作分支 `dev-<user>`，local identity `<team-email>`
   - `<path/b>/`：同上
-- **小仓确认**：任何 commit／push／合并回主分支前，必须弹选单让用户确认
+- **小仓确认**：默认不动；用户明确说提交/推送才弹选单确认
+- **版本**：真源 `<台账路径>`；bump 命令 `<bump 命令>`；提交信息 `<type>: 摘要（vX.Y.Z）`
 - **换行符**：小仓 `.gitattributes` 为 `* text=auto eol=lf`，`*.cmd` 例外 CRLF
 - **IDE**：Zed Git 面板为单仓视图，固定选大仓（`Select a repository…`）
 ```
@@ -31,7 +32,10 @@
 | 主分支 | 远端主分支名（`main` 或 `master`，按团队平台） |
 | 工作分支 | `dev-<user>`（每人一个，从主分支新建） |
 | local identity | 团队要求的 `user.name` / `user.email` |
-| 确认方式 | 默认 `AskUserQuestion` 选单；可写明选项偏好 |
+| 确认方式 | 默认「不动」；用户明确说提交/推送后走 `AskUserQuestion` 选单 |
+| 版本真源 | 项目声明的发布版本台账路径（如 `infra/<env>/versions.tsv`）；无台账的项目写「工件版本字段」 |
+| bump 命令 | 递增台账版本的命令（如 `tz mt release bump <目标> [patch|minor|major]`） |
+| 提交信息 | 小仓变体：`<type>: 摘要（vX.Y.Z）`；格式本体归 `commit-message` |
 | 门禁 | 小仓提交前的构建/测试命令 |
 | IDE | 默认 Zed；写明面板固定选大仓 |
 
