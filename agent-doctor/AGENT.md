@@ -16,7 +16,7 @@ bash agent-doctor/scripts/doctor.sh
 
 ## 架构
 
-单文件、顺序执行 7 类检查；结果统一经 `rec(check, target, status, detail)` 收集，最后按 `--json` 与否渲染。
+单文件、顺序执行 8 类检查；结果统一经 `rec(check, target, status, detail)` 收集，最后按 `--json` 与否渲染。
 
 ```
 doctor.sh
@@ -26,7 +26,8 @@ doctor.sh
   ├── check_mcp            [4] MCP server（stdio 命令存在性 / URL 可达性）
   ├── check_skills         [5] skills 软链断链
   ├── check_hooks          [6] hooks 脚本存在 + 可执行
-  └── check_secrets        [7] 明文凭据（分享型文件 + git 跟踪状态）
+  ├── check_secrets        [7] 明文凭据（分享型文件 + git 跟踪状态）
+  └── check_project_archives [8] 项目档案新鲜度（docs/projects/*.md）
 ```
 
 渲染入口：`render_human`（默认）/ `render_json`（`--json`）。
@@ -42,6 +43,7 @@ doctor.sh
 | 5 | skills | `find -L <dir> -maxdepth 1 -type l` 非空 = 断链 | 软链指向已删真源 |
 | 6 | hooks | cc `settings.hooks[*].hooks[*].command` 为文件路径时，存在且可执行 | — |
 | 7 | 明文凭据 | ① 分享型文件名（`public`/`share`/`template`/`example`）含真实凭据 → fail；② 含凭据且被 `git ls-files` 跟踪 → fail；其余 → info | 以「文件名 + 跟踪状态」判定，不误报 `auth.json`／`config.toml` 这类预期凭据存储 |
+| 8 | 项目档案新鲜度 | 读 `brain/docs/projects/*.md` 的 `last checked` / `repo`；项目在确认后 **≥30 天且 ≥10 提交** → warn；缺字段或 repo 无效 → warn；全部新鲜 → pass | 只测「项目变了档案没变」，冷仓不噪（109 计划 Q7） |
 
 ## 重要文件
 

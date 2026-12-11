@@ -52,7 +52,7 @@ has_jq() { command -v jq >/dev/null 2>&1; }
 short()  { printf '%s' "${1/#$HOME/~}"; }
 base()   { printf '%s' "${1##*/}"; }
 
-CHK_NAMES_KEYS=(instructions pi-packages pi-tools mcp skills hooks secrets)
+CHK_NAMES_KEYS=(instructions pi-packages pi-tools mcp skills hooks secrets project-archives)
 chk_name() {
   case "$1" in
     instructions) printf '全局指令分发（install.sh 产物）' ;;
@@ -62,6 +62,7 @@ chk_name() {
     skills)       printf 'skills 软链完整性' ;;
     hooks)        printf 'hooks 脚本有效性' ;;
     secrets)      printf '明文密钥扫描' ;;
+    project-archives) printf '项目档案新鲜度（docs/projects）' ;;
     *)            printf '%s' "$1" ;;
   esac
 }
@@ -320,6 +321,48 @@ check_secrets() {
   [ "$incident" = 0 ] && rec "$id" "版本跟踪" pass "含凭据的文件均未被 git 跟踪"
 }
 
+# ── [8/8] 项目档案新鲜度 ─────────────────────────────────────────────────────
+# 判据（Q7）：档案 last checked 之后，项目又活跃 ≥30 天且 ≥10 个提交才报 stale。
+# 冷仓不噪；不依赖项目「有没有动过」之外的信号。
+check_project_archives() {
+  local id=project-archives
+  local dir="$HOME/Documents/repository/brain/docs/projects"
+  if [ ! -d "$dir" ]; then
+    rec "$id" "docs/projects" info "未建项目档案目录（跳过）"
+    return
+  fi
+  local f last repo n d t0 t1 stale=0 checked=0
+  for f in "$dir"/*.md; do
+    [ -f "$f" ] || continue
+    last=$(sed -n 's/^last checked:[[:space:]]*//p' "$f" | head -1)
+    repo=$(sed -n 's/^repo:[[:space:]]*//p' "$f" | head -1)
+    if [ -z "$last" ] || [ -z "$repo" ]; then
+      rec "$id" "$(base "$f")" warn "缺 last checked / repo 字段"
+      continue
+    fi
+    repo="${repo/#\~/$HOME}"
+    if [ ! -d "$repo/.git" ]; then
+      rec "$id" "$(base "$f")" warn "repo 不存在或非 git 仓库：$(short "$repo")"
+      continue
+    fi
+    checked=$((checked + 1))
+    t0=$(date -j -f "%Y-%m-%d" "$last" "+%s" 2>/dev/null || date -d "$last" "+%s" 2>/dev/null || true)
+    if [ -z "$t0" ]; then
+      rec "$id" "$(base "$f")" warn "last checked 日期非法：$last"
+      continue
+    fi
+    t1=$(date "+%s")
+    d=$(( (t1 - t0) / 86400 ))
+    n=$(git -C "$repo" log --since="$last" --oneline 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$d" -ge 30 ] && [ "$n" -ge 10 ]; then
+      rec "$id" "$(base "$f")" warn "stale：$last 后 $d 天 / $n 提交 ⇒ 建议复核"
+      stale=$((stale + 1))
+    fi
+  done
+  [ "$checked" -gt 0 ] && [ "$stale" -eq 0 ] && \
+    rec "$id" "docs/projects" pass "$checked 篇档案均新鲜"
+}
+
 # ── 渲染 ─────────────────────────────────────────────────────────────────────
 json_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\n'; }
 
@@ -332,9 +375,9 @@ render_human() {
     if [ "${R_CHK[$i]}" != "$cur" ]; then
       cur="${R_CHK[$i]}"; no=$((no + 1))
       if [ "$QUIET" = 1 ]; then
-        printf '\n[%s/7] %s\n' "$no" "$(chk_name "$cur")"
+        printf '\n[%s/%s] %s\n' "$no" "${#CHK_NAMES_KEYS[@]}" "$(chk_name "$cur")"
       else
-        printf '\n[%s/7] %s\n' "$no" "$(chk_name "$cur")"
+        printf '\n[%s/%s] %s\n' "$no" "${#CHK_NAMES_KEYS[@]}" "$(chk_name "$cur")"
       fi
     fi
     st="${R_ST[$i]}"
@@ -392,6 +435,7 @@ main() {
   check_skills
   check_hooks
   check_secrets
+  check_project_archives
 
   if [ "$MODE" = "json" ]; then
     render_json
