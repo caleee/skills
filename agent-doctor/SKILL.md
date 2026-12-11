@@ -1,6 +1,6 @@
 ---
 name: agent-doctor
-description: 本机多 agent 能力自检 — 核验全局指令分发、扩展加载、MCP 连通、软链、hooks、明文密钥
+description: 本机多 agent 能力自检 — 核验全局指令分发、扩展加载、MCP 连通、软链、hooks、明文密钥、项目档案新鲜度
 user-invocable: true
 ---
 
@@ -62,6 +62,8 @@ bash "$DOCTOR" --online   # 额外探测 URL 型 MCP 连通性（联网；默认
 | `脚本不存在` / `存在但不可执行` | hook 目标丢失 | 恢复脚本／`chmod +x` |
 | `含真实凭据且已被 git 跟踪` | 凭据进了版本历史 | `git rm --cached <file>` + 加入 `.gitignore` + **轮换该凭据** |
 | `文件名暗示可分享，却含真实凭据` | 分享型模板未脱敏 | 换占位符后再分享 |
+| `stale：…后 N 天 / N 提交`（项目档案） | 项目在档案确认后又活跃（≥30 天且 ≥10 提交） | 复核该 `docs/projects` 档案的定位/栈/环境并更新 `last checked` |
+| `缺 last checked / repo 字段`（项目档案） | 档案缺巡检字段 | 在正文头部补 `last checked: YYYY-MM-DD` 与 `repo: <路径>` |
 
 ## 与相邻 skill 的分工
 

@@ -18,7 +18,9 @@
 # 退出码：0 = 无 FAIL；1 = 存在 FAIL；2 = 用法错误
 set -uo pipefail
 
-VERSION="0.1.0"
+# 版本单一真源：skill 目录下的 VERSION 文件（避免脚本内再硬编码一份）
+VERSION="$(cat "$(cd "$(dirname "$0")" && pwd)/../VERSION" 2>/dev/null | tr -d '[:space:]')"
+[ -n "$VERSION" ] || VERSION="0.2.0"
 
 # ── 契约路径（与 ~/.agents/install.sh 一致）─────────────────────────────────
 AGENTS_SRC="$HOME/.agents/AGENTS.md"
@@ -326,7 +328,7 @@ check_secrets() {
 # 冷仓不噪；不依赖项目「有没有动过」之外的信号。
 check_project_archives() {
   local id=project-archives
-  local dir="$HOME/Documents/repository/brain/docs/projects"
+  local dir="${BRAIN_PROJECTS_DIR:-$HOME/Documents/repository/brain/docs/projects}"
   if [ ! -d "$dir" ]; then
     rec "$id" "docs/projects" info "未建项目档案目录（跳过）"
     return
@@ -341,7 +343,7 @@ check_project_archives() {
       continue
     fi
     repo="${repo/#\~/$HOME}"
-    if [ ! -d "$repo/.git" ]; then
+    if ! git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
       rec "$id" "$(base "$f")" warn "repo 不存在或非 git 仓库：$(short "$repo")"
       continue
     fi

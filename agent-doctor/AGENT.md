@@ -43,7 +43,7 @@ doctor.sh
 | 5 | skills | `find -L <dir> -maxdepth 1 -type l` 非空 = 断链 | 软链指向已删真源 |
 | 6 | hooks | cc `settings.hooks[*].hooks[*].command` 为文件路径时，存在且可执行 | — |
 | 7 | 明文凭据 | ① 分享型文件名（`public`/`share`/`template`/`example`）含真实凭据 → fail；② 含凭据且被 `git ls-files` 跟踪 → fail；其余 → info | 以「文件名 + 跟踪状态」判定，不误报 `auth.json`／`config.toml` 这类预期凭据存储 |
-| 8 | 项目档案新鲜度 | 读 `brain/docs/projects/*.md` 的 `last checked` / `repo`；项目在确认后 **≥30 天且 ≥10 提交** → warn；缺字段或 repo 无效 → warn；全部新鲜 → pass | 只测「项目变了档案没变」，冷仓不噪（109 计划 Q7） |
+| 8 | 项目档案新鲜度 | 读 `brain/docs/projects/*.md` 的 `last checked` / `repo`；**距确认 ≥30 天且此后 ≥10 提交** → warn；缺字段或 repo 无效 → warn；全部新鲜 → pass | 只测「确认已久且项目有实质活动」，冷仓不噪（109 计划 Q7） |
 
 ## 重要文件
 
