@@ -33,7 +33,11 @@ _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
 
 
 class GhError(RuntimeError):
-    """gh CLI 不可用 / 未登录 / 调用失败。"""
+    """gh CLI 调用失败。"""
+
+
+class GhEnvError(GhError):
+    """环境级错误：gh 缺失或未登录（与单仓 / 单查询失败区分）。"""
 
 
 class _Parser(argparse.ArgumentParser):
@@ -46,15 +50,22 @@ class _Parser(argparse.ArgumentParser):
 
 
 def run_gh(argv: list[str], gh: str = "gh") -> str:
-    """调用 gh；把常见失败转成可读的 GhError。"""
+    """调用 gh；把常见失败转成可读的 GhError（环境级用 GhEnvError）。"""
     try:
         proc = subprocess.run(
-            [gh, *argv], capture_output=True, text=True, encoding="utf-8"
+            [gh, *argv],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
         )
     except FileNotFoundError as exc:
-        raise GhError(
+        raise GhEnvError(
             f"找不到 gh CLI（{gh}）—— 先安装 GitHub CLI 并运行 gh auth login"
         ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise GhError(f"gh 调用超时（60s）：{' '.join(argv[:3])}") from exc
     if proc.returncode != 0:
         msg = (proc.stderr or proc.stdout or "").strip()
         low = msg.lower()
@@ -62,7 +73,7 @@ def run_gh(argv: list[str], gh: str = "gh") -> str:
             k in low
             for k in ("not logged in", "authentication", "gh auth login", "bad credentials")
         ):
-            raise GhError(
+            raise GhEnvError(
                 "gh 未登录或无权限 —— 运行 gh auth login（读公开仓库有登录态即可）\n"
                 + msg[:400]
             )
@@ -71,7 +82,7 @@ def run_gh(argv: list[str], gh: str = "gh") -> str:
 
 
 def _qualifier_present(query: str, name: str) -> bool:
-    return re.search(rf"(?:^|\s){re.escape(name)}:", query) is not None
+    return re.search(rf"(?:^|\s)-?{re.escape(name)}:", query) is not None
 
 
 def build_search_query(
@@ -121,7 +132,7 @@ def _fmt_date(value: object) -> str:
 
 def _license_name(lic: object) -> str:
     if isinstance(lic, dict):
-        for key in ("spdx_id", "spdxId", "key", "name"):
+        for key in ("spdx_id", "spdxId", "name", "key"):
             if lic.get(key):
                 return str(lic[key])
         return ""
@@ -145,6 +156,8 @@ def filter_and_rank(
     seen: set[str] = set()
     kept: list[dict] = []
     for row in repos:
+        if not isinstance(row, dict):
+            continue
         full = str(row.get("fullName") or "").strip()
         key = full.lower()
         if not full or key in seen:
@@ -201,21 +214,12 @@ def cmd_search(args: argparse.Namespace) -> int:
     per_cmd_limit = max(args.limit * 3, 30)
     for q in queries:
         query = build_search_query(q, min_stars=args.min_stars, days=args.days)
+        gh_argv = ["search", "repos", "--limit", str(per_cmd_limit)]
+        if args.sort != "best-match":  # gh 默认即 best-match；传该值会被拒
+            gh_argv += ["--sort", args.sort]
+        gh_argv += ["--json", SEARCH_FIELDS, "--", query]
         try:
-            raw = run_gh(
-                [
-                    "search",
-                    "repos",
-                    query,
-                    "--limit",
-                    str(per_cmd_limit),
-                    "--sort",
-                    args.sort,
-                    "--json",
-                    SEARCH_FIELDS,
-                ],
-                gh=args.gh,
-            )
+            raw = run_gh(gh_argv, gh=args.gh)
         except GhError as exc:
             errors.append(f"[{q}] {exc}")
             continue
@@ -277,8 +281,12 @@ def inspect_repo(
     url = f"https://github.com/{slug}"
     try:
         meta = json.loads(run_gh(["api", f"repos/{slug}"], gh=gh))
+    except GhEnvError:
+        raise
     except (GhError, json.JSONDecodeError) as exc:
         return {"repo": slug, "url": url, "error": str(exc)}
+    if not isinstance(meta, dict):
+        return {"repo": slug, "url": url, "error": "gh api 返回非对象 JSON"}
     info: dict = {
         "repo": slug,
         "url": meta.get("html_url") or url,
@@ -298,10 +306,13 @@ def inspect_repo(
     }
     try:
         rel = json.loads(run_gh(["api", f"repos/{slug}/releases/latest"], gh=gh))
-        info["latestRelease"] = {
-            "tag": rel.get("tag_name") or "",
-            "publishedAt": rel.get("published_at") or "",
-        }
+        if isinstance(rel, dict):
+            info["latestRelease"] = {
+                "tag": rel.get("tag_name") or "",
+                "publishedAt": rel.get("published_at") or "",
+            }
+    except GhEnvError:
+        raise
     except (GhError, json.JSONDecodeError):
         pass
     try:
@@ -310,6 +321,8 @@ def inspect_repo(
             gh=gh,
         )
         info["readme"] = clean_readme(raw, readme_chars)
+    except GhEnvError:
+        raise
     except GhError:
         pass
     return info
@@ -356,6 +369,40 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     return 0 if any(not r.get("error") for r in results) else 2
 
 
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"需要正整数：{text!r}") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"需要正整数：{text!r}")
+    return value
+
+
+def _nonneg_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"需要非负整数：{text!r}") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"需要非负整数：{text!r}")
+    return value
+
+
+def _days_int(text: str) -> int:
+    value = _positive_int(text)
+    if value > 36500:
+        raise argparse.ArgumentTypeError("--days 上限 36500（100 年）")
+    return value
+
+
+def _limit_int(text: str) -> int:
+    value = _positive_int(text)
+    if value > 1000:
+        raise argparse.ArgumentTypeError("--limit 上限 1000")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="github-repo-search",
@@ -372,9 +419,9 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="搜索词（可多次；支持 GitHub 搜索语法，如 language:go / topic:cli）",
     )
-    p_search.add_argument("--min-stars", type=int, default=MIN_STARS_DEFAULT)
-    p_search.add_argument("--days", type=int, default=DAYS_DEFAULT)
-    p_search.add_argument("--limit", type=int, default=LIMIT_DEFAULT)
+    p_search.add_argument("--min-stars", type=_nonneg_int, default=MIN_STARS_DEFAULT)
+    p_search.add_argument("--days", type=_days_int, default=DAYS_DEFAULT)
+    p_search.add_argument("--limit", type=_limit_int, default=LIMIT_DEFAULT)
     p_search.add_argument(
         "--sort", choices=["stars", "updated", "best-match"], default="stars"
     )
@@ -385,7 +432,9 @@ def build_parser() -> argparse.ArgumentParser:
         "inspect", help="批量拉取候选仓库元数据 + release + README 摘要"
     )
     p_inspect.add_argument("repos", nargs="+", metavar="OWNER/REPO")
-    p_inspect.add_argument("--readme-chars", type=int, default=README_CHARS_DEFAULT)
+    p_inspect.add_argument(
+        "--readme-chars", type=_nonneg_int, default=README_CHARS_DEFAULT
+    )
     p_inspect.add_argument("--json", action="store_true")
     p_inspect.add_argument("--gh", default=argparse.SUPPRESS)
 

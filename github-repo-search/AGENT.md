@@ -22,8 +22,9 @@ github-repo-search search -q QUERY [-q QUERY...]
     [--sort stars|updated|best-match] [--json]
 ```
 
-- 对每个 `-q` 自动追加 `stars:>=N` 与 `pushed:>=YYYY-MM-DD`（若 query 里已有同名限定符则不重复追加）。
-- 调 `gh search repos <query> --limit max(limit*3,30) --sort <sort> --json ...`。
+- 对每个 `-q` 自动追加 `stars:>=N` 与 `pushed:>=YYYY-MM-DD`（若 query 里已有同名限定符——含 `-stars:` / `-pushed:` 否定写法——则不重复追加）。
+- 调 `gh search repos --limit max(limit*3,30) [--sort <sort>] --json ... -- <query>`（`--` 终止符保证 `-` 开头的查询按搜索词处理，不被当旗标）。
+- `--sort` 透传：`stars` / `updated` 传 `--sort`（`updated` 时 gh 按 `updatedAt` 预取、本地再按 `pushedAt` 重排）；**`best-match` 不传 `--sort`**（gh 默认即 best-match，传该值会被 gh 拒绝）。
 - 合并多个查询结果：按 `fullName`（大小写不敏感）去重；过滤 archived / fork / 低于 `--min-stars` / 超过 `--days` 未 push / 缺 `pushedAt`；按 `--sort` 排序（`stars`＝stars 降序（同星按 push 时间）；`updated`＝最近 push 降序；`best-match`＝保持 gh 原始顺序）；截断到 `--limit`。
 - `--json` 输出筛选后的原样字段数组。
 - 人读输出 Markdown 对比表（序号/项目/Stars/最近 push/语言/License/简介）。
@@ -37,7 +38,7 @@ github-repo-search inspect OWNER/REPO [OWNER/REPO...]
 
 - 每仓三取：`gh api repos/<slug>`（元数据）、`releases/latest`（可无）、`readme`（`Accept: application/vnd.github.raw`，可无）。
 - README 清洗：去 HTML 注释与标签、badge/图片、链接转文本、标题去 `#`、压缩空行，截断到 `--readme-chars`（超出加 `…`）。
-- 单仓失败（404/无权限/格式错）→ 该项带 `error`，继续处理其余；全部失败退出码 2。
+- 单仓失败（404/无权限/格式错/非对象 JSON）→ 该项带 `error`，继续处理其余；全部失败退出码 2；但 `gh` 缺失/未登录属**环境级**错误（`GhEnvError`），直接退出码 1，不当普通单仓失败。
 - `--json` 输出每仓对象数组：`repo,url,description,stars,forks,language,license,archived,pushedAt,createdAt,topics,openIssues,homepage,latestRelease,readme[,error]`。
 
 ## 退出码
@@ -45,12 +46,12 @@ github-repo-search inspect OWNER/REPO [OWNER/REPO...]
 | 码 | 含义 |
 |---|---|
 | 0 | 成功（search 有结果 / inspect 至少一仓成功） |
-| 1 | 用法或环境错误（参数错、`gh` 缺失/未登录、全部查询失败） |
-| 2 | 无结果（search 筛选后 0 条 / inspect 全部失败） |
+| 1 | 用法或环境错误（参数错或非法数值、`gh` 缺失或未登录、全部查询失败） |
+| 2 | 无结果（search 筛选后 0 条 / inspect 全部仓库级失败——不含 `gh` 缺失/未登录） |
 
 ## 依赖
 
-- `python3`（stdlib only：`argparse`/`json`/`re`/`subprocess`）
+- `python3`（stdlib only：`argparse`/`json`/`re`/`subprocess`/`datetime`；`gh` 调用带 60s 超时）
 - `gh` CLI 已安装并 `gh auth login`（本机已具备；scope 含 `repo` 即可）
 
 ## 冒烟与测试

@@ -94,6 +94,12 @@ class TestBuildSearchQuery(unittest.TestCase):
         )
         self.assertEqual(q, "x stars:>=50 pushed:>=2024-01-01 language:go")
 
+    def test_negated_qualifier_is_recognized(self):
+        q = gr.build_search_query(
+            "-stars:>=50 vue", days=365, today=dt.date(2026, 12, 24)
+        )
+        self.assertEqual(q, "-stars:>=50 vue pushed:>=2025-12-24")
+
 
 class TestFilterAndRank(unittest.TestCase):
     def setUp(self):
@@ -153,6 +159,25 @@ class TestFilterAndRank(unittest.TestCase):
             today=self.today,
         )
         self.assertEqual(got, [])
+
+    def test_non_dict_rows_ignored(self):
+        got = gr.filter_and_rank(
+            ["junk", None, _row("A/one", 500)],
+            min_stars=100,
+            days=365,
+            limit=5,
+            sort="stars",
+            today=self.today,
+        )
+        self.assertEqual([r["fullName"] for r in got], ["A/one"])
+
+
+class TestLicenseName(unittest.TestCase):
+    def test_prefers_spdx_then_name_then_key(self):
+        self.assertEqual(gr._license_name({"spdx_id": "MIT", "key": "mit"}), "MIT")
+        self.assertEqual(gr._license_name({"key": "mit", "name": "MIT License"}), "MIT License")
+        self.assertEqual(gr._license_name({"key": "mit"}), "mit")
+        self.assertEqual(gr._license_name(None), "")
 
 
 class TestCleanReadme(unittest.TestCase):
@@ -245,6 +270,43 @@ class TestSearchCommand(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("非列表", err.getvalue())
 
+    def test_best_match_omits_sort_flag_and_keeps_order(self):
+        payload = json.dumps([_row("C/three", 300), _row("A/one", 800)])
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return _proc(0, stdout=payload)
+
+        args = argparse.Namespace(
+            query=["q"], min_stars=100, days=365, limit=10,
+            sort="best-match", json=False, gh="gh",
+        )
+        with mock.patch.object(gr.subprocess, "run", side_effect=fake_run):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = gr.cmd_search(args)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("--sort", calls[0])
+        self.assertIn("--", calls[0])
+        table = out.getvalue()
+        self.assertLess(table.find("C/three"), table.find("A/one"))
+
+    def test_partial_query_failure_continues(self):
+        payload = json.dumps([_row("A/one", 800)])
+        procs = [_proc(1, stderr="HTTP 403 rate limit"), _proc(0, stdout=payload)]
+        args = argparse.Namespace(
+            query=["bad", "good"], min_stars=100, days=365, limit=5,
+            sort="stars", json=False, gh="gh",
+        )
+        with mock.patch.object(gr.subprocess, "run", side_effect=procs):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = gr.cmd_search(args)
+        self.assertEqual(rc, 0)
+        self.assertIn("A/one", out.getvalue())
+        self.assertIn("⚠", err.getvalue())
+
     def test_json_output_passthrough(self):
         payload = json.dumps([_row("A/one", 800)])
         args = argparse.Namespace(
@@ -279,6 +341,32 @@ class TestGhErrors(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             gr.main(["search"])  # 缺 -q
         self.assertEqual(cm.exception.code, 1)
+
+    def test_numeric_validation_rejects_bad_values(self):
+        for argv in (
+            ["search", "-q", "x", "--limit", "-1"],
+            ["search", "-q", "x", "--days", "1000000000"],
+            ["search", "-q", "x", "--min-stars", "-5"],
+            ["inspect", "o/r", "--readme-chars", "-20"],
+        ):
+            with self.subTest(argv=argv):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as cm:
+                        gr.main(argv)
+                self.assertEqual(cm.exception.code, 1)
+
+    def test_inspect_gh_missing_returns_1(self):
+        with mock.patch.object(gr.subprocess, "run", side_effect=FileNotFoundError):
+            rc, _, err = _run(["inspect", "o/r"])
+        self.assertEqual(rc, 1)
+        self.assertIn("gh", err)
+
+    def test_inspect_gh_not_logged_in_returns_1(self):
+        proc = _proc(1, stderr="You are not logged in. Run gh auth login.")
+        with mock.patch.object(gr.subprocess, "run", return_value=proc):
+            rc, _, err = _run(["inspect", "o/r"])
+        self.assertEqual(rc, 1)
+        self.assertIn("gh auth login", err)
 
 
 class TestInspectCommand(unittest.TestCase):
@@ -362,6 +450,13 @@ class TestInspectCommand(unittest.TestCase):
         self.assertIn("error", item)
         self.assertIn("owner/repo", item["error"])
         self.assertIn("url", item)
+
+    def test_inspect_non_object_meta_is_error(self):
+        with mock.patch.object(gr, "run_gh", return_value="[]"):
+            rc, out, _ = _run(["inspect", "o/r", "--json"])
+        self.assertEqual(rc, 2)
+        item = json.loads(out)[0]
+        self.assertIn("非对象", item["error"])
 
 
 if __name__ == "__main__":
