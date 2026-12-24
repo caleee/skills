@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""github-repo-search — GitHub 开源项目搜索 / 体检 CLI（stdlib-only）.
+
+判据见 ../SKILL.md；用法见 ../AGENT.md。
+
+子命令:
+  search   -q QUERY [-q ...] [--min-stars 100] [--days 365] [--limit 10]
+           [--sort stars|updated|best-match] [--json]
+  inspect  OWNER/REPO [...] [--readme-chars 1200] [--json]
+
+底层只调 `gh` CLI（需已 `gh auth login`）。退出码：0 成功；1 用法/环境错误；2 无结果。
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import re
+import subprocess
+import sys
+
+MIN_STARS_DEFAULT = 100
+DAYS_DEFAULT = 365
+LIMIT_DEFAULT = 10
+README_CHARS_DEFAULT = 1200
+
+SEARCH_FIELDS = (
+    "fullName,description,stargazersCount,pushedAt,updatedAt,"
+    "language,license,isArchived,isFork,url"
+)
+
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+
+
+class GhError(RuntimeError):
+    """gh CLI 不可用 / 未登录 / 调用失败。"""
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse 用法错误统一退出码 1（本 CLI 约定 2 = 无结果，不能与用法错混）。"""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        self.print_usage(sys.stderr)
+        print(f"用法错误：{message}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def run_gh(argv: list[str], gh: str = "gh") -> str:
+    """调用 gh；把常见失败转成可读的 GhError。"""
+    try:
+        proc = subprocess.run(
+            [gh, *argv], capture_output=True, text=True, encoding="utf-8"
+        )
+    except FileNotFoundError as exc:
+        raise GhError(
+            f"找不到 gh CLI（{gh}）—— 先安装 GitHub CLI 并运行 gh auth login"
+        ) from exc
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout or "").strip()
+        low = msg.lower()
+        if any(
+            k in low
+            for k in ("not logged in", "authentication", "gh auth login", "bad credentials")
+        ):
+            raise GhError(
+                "gh 未登录或无权限 —— 运行 gh auth login（读公开仓库有登录态即可）\n"
+                + msg[:400]
+            )
+        raise GhError(f"gh 调用失败（exit {proc.returncode}）：{msg[:400]}")
+    return proc.stdout
+
+
+def _qualifier_present(query: str, name: str) -> bool:
+    return re.search(rf"(?:^|\s){re.escape(name)}:", query) is not None
+
+
+def build_search_query(
+    query: str,
+    *,
+    min_stars: int = MIN_STARS_DEFAULT,
+    days: int = DAYS_DEFAULT,
+    today: dt.date | None = None,
+) -> str:
+    """给查询追加 stars / pushed 限定符（已有同名限定符则不重复追加）。"""
+    today = today or dt.date.today()
+    parts = [query.strip()]
+    if not _qualifier_present(query, "stars"):
+        parts.append(f"stars:>={min_stars}")
+    if not _qualifier_present(query, "pushed"):
+        cutoff = today - dt.timedelta(days=days)
+        parts.append(f"pushed:>={cutoff.isoformat()}")
+    return " ".join(p for p in parts if p)
+
+
+def _parse_ts(value: object) -> dt.datetime | None:
+    if not value:
+        return None
+    s = str(value).strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        t = dt.datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    return t.astimezone(dt.timezone.utc)
+
+
+def _stars(row: dict) -> int:
+    try:
+        return int(row.get("stargazersCount") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _fmt_date(value: object) -> str:
+    t = _parse_ts(value)
+    return t.date().isoformat() if t else "-"
+
+
+def _license_name(lic: object) -> str:
+    if isinstance(lic, dict):
+        for key in ("spdx_id", "spdxId", "key", "name"):
+            if lic.get(key):
+                return str(lic[key])
+        return ""
+    return str(lic or "")
+
+
+def filter_and_rank(
+    repos: list[dict],
+    *,
+    min_stars: int = MIN_STARS_DEFAULT,
+    days: int = DAYS_DEFAULT,
+    limit: int = LIMIT_DEFAULT,
+    sort: str = "stars",
+    today: dt.date | None = None,
+) -> list[dict]:
+    """合并多查询结果：去重、过滤 archived/fork/低星/久未推送，排序后截断。"""
+    today = today or dt.date.today()
+    cutoff = dt.datetime.combine(
+        today - dt.timedelta(days=days), dt.time.min, tzinfo=dt.timezone.utc
+    )
+    seen: set[str] = set()
+    kept: list[dict] = []
+    for row in repos:
+        full = str(row.get("fullName") or "").strip()
+        key = full.lower()
+        if not full or key in seen:
+            continue
+        seen.add(key)
+        if row.get("isArchived") or row.get("isFork"):
+            continue
+        if _stars(row) < min_stars:
+            continue
+        pushed = _parse_ts(row.get("pushedAt"))
+        if pushed is None or pushed < cutoff:
+            continue
+        kept.append(row)
+    if sort == "updated":
+        kept.sort(
+            key=lambda r: (_parse_ts(r.get("pushedAt")) or _EPOCH, _stars(r)),
+            reverse=True,
+        )
+    elif sort != "best-match":
+        kept.sort(
+            key=lambda r: (_stars(r), _parse_ts(r.get("pushedAt")) or _EPOCH),
+            reverse=True,
+        )
+    return kept[:limit]
+
+
+def _md_table(rows: list[dict]) -> str:
+    lines = [
+        "| # | 项目 | Stars | 最近 push | 语言 | License | 简介 |",
+        "|---|------|------:|-----------|------|---------|------|",
+    ]
+    for i, r in enumerate(rows, 1):
+        name = str(r.get("fullName") or "?")
+        url = str(r.get("url") or f"https://github.com/{name}")
+        desc = str(r.get("description") or "").replace("|", "\\|").replace("\n", " ").strip()
+        if len(desc) > 60:
+            desc = desc[:59] + "…"
+        lang = str(r.get("language") or "-")
+        lic = _license_name(r.get("license")) or "-"
+        lines.append(
+            f"| {i} | [{name}]({url}) | {_stars(r)} | {_fmt_date(r.get('pushedAt'))} "
+            f"| {lang} | {lic} | {desc or '-'} |"
+        )
+    return "\n".join(lines)
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    queries = [q for q in (args.query or []) if q.strip()]
+    if not queries:
+        print("用法错误：至少给一个 -q 查询词", file=sys.stderr)
+        return 1
+    fetched: list[dict] = []
+    errors: list[str] = []
+    per_cmd_limit = max(args.limit * 3, 30)
+    for q in queries:
+        query = build_search_query(q, min_stars=args.min_stars, days=args.days)
+        try:
+            raw = run_gh(
+                [
+                    "search",
+                    "repos",
+                    query,
+                    "--limit",
+                    str(per_cmd_limit),
+                    "--sort",
+                    args.sort,
+                    "--json",
+                    SEARCH_FIELDS,
+                ],
+                gh=args.gh,
+            )
+        except GhError as exc:
+            errors.append(f"[{q}] {exc}")
+            continue
+        try:
+            rows = json.loads(raw) if raw.strip() else []
+        except json.JSONDecodeError as exc:
+            errors.append(f"[{q}] gh 返回非 JSON：{exc}")
+            continue
+        if isinstance(rows, list):
+            fetched.extend(rows)
+    for err in errors:
+        print(f"⚠ {err}", file=sys.stderr)
+    if errors and not fetched and len(queries) == len(errors):
+        return 1
+    ranked = filter_and_rank(
+        fetched,
+        min_stars=args.min_stars,
+        days=args.days,
+        limit=args.limit,
+        sort=args.sort,
+    )
+    if args.json:
+        print(json.dumps(ranked, ensure_ascii=False, indent=2))
+    elif ranked:
+        print(_md_table(ranked))
+    else:
+        print("（无候选：可放宽 --min-stars / --days 或换关键词重试）")
+    return 0 if ranked else 2
+
+
+def clean_readme(text: str, max_chars: int = README_CHARS_DEFAULT) -> str:
+    """README 转纯文本摘要：去 badge/图片/HTML/链接目标，压缩空行，截断。"""
+    if not text:
+        return ""
+    s = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    s = re.sub(r"<!--.*?-->", " ", s, flags=re.S)
+    s = re.sub(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)", " ", s)  # 徽章（链接包图片）
+    s = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", s)  # 图片
+    s = re.sub(r"<[^>]+>", " ", s)  # HTML 标签
+    s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)  # Markdown 链接 → 文本
+    s = re.sub(r"^\s{0,3}#{1,6}\s*", "", s, flags=re.M)  # 标题符号
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    s = s.strip()
+    if len(s) > max_chars:
+        s = s[:max_chars].rstrip() + "…"
+    return s
+
+
+def inspect_repo(
+    slug: str, *, readme_chars: int = README_CHARS_DEFAULT, gh: str = "gh"
+) -> dict:
+    """单个仓库体检：元数据 + latest release + README 摘要；失败返回带 error 的 dict。"""
+    slug = slug.strip()
+    if "/" not in slug or slug.startswith("/") or slug.endswith("/"):
+        return {"repo": slug, "error": "仓库格式应为 owner/repo"}
+    url = f"https://github.com/{slug}"
+    try:
+        meta = json.loads(run_gh(["api", f"repos/{slug}"], gh=gh))
+    except (GhError, json.JSONDecodeError) as exc:
+        return {"repo": slug, "url": url, "error": str(exc)}
+    info: dict = {
+        "repo": slug,
+        "url": meta.get("html_url") or url,
+        "description": meta.get("description") or "",
+        "stars": int(meta.get("stargazers_count") or 0),
+        "forks": int(meta.get("forks_count") or 0),
+        "language": meta.get("language") or "",
+        "license": _license_name(meta.get("license")),
+        "archived": bool(meta.get("archived")),
+        "pushedAt": meta.get("pushed_at") or "",
+        "createdAt": meta.get("created_at") or "",
+        "topics": meta.get("topics") or [],
+        "openIssues": int(meta.get("open_issues_count") or 0),
+        "homepage": meta.get("homepage") or "",
+        "latestRelease": None,
+        "readme": "",
+    }
+    try:
+        rel = json.loads(run_gh(["api", f"repos/{slug}/releases/latest"], gh=gh))
+        info["latestRelease"] = {
+            "tag": rel.get("tag_name") or "",
+            "publishedAt": rel.get("published_at") or "",
+        }
+    except (GhError, json.JSONDecodeError):
+        pass
+    try:
+        raw = run_gh(
+            ["api", f"repos/{slug}/readme", "-H", "Accept: application/vnd.github.raw"],
+            gh=gh,
+        )
+        info["readme"] = clean_readme(raw, readme_chars)
+    except GhError:
+        pass
+    return info
+
+
+def _inspect_block(r: dict) -> str:
+    name = r.get("repo") or "?"
+    if r.get("error"):
+        return f"### {name}\n- 获取失败：{r['error']}"
+    lines = [f"### {name}", f"- URL: {r.get('url') or '-'}"]
+    lines.append(
+        f"- Stars {r.get('stars')} ｜ 最近 push {_fmt_date(r.get('pushedAt'))} "
+        f"｜ 语言 {r.get('language') or '-'} ｜ License {r.get('license') or '-'} "
+        f"｜ 归档 {'是' if r.get('archived') else '否'} ｜ Open issues {r.get('openIssues')}"
+    )
+    rel = r.get("latestRelease")
+    rel_str = (
+        f"{rel.get('tag') or '?'} ({_fmt_date(rel.get('publishedAt'))})" if rel else "无"
+    )
+    topics = ", ".join(r.get("topics") or []) or "-"
+    lines.append(f"- Latest release: {rel_str} ｜ Topics: {topics}")
+    if r.get("homepage"):
+        lines.append(f"- Homepage: {r['homepage']}")
+    if r.get("description"):
+        lines.append(f"- 简介: {r['description']}")
+    if r.get("readme"):
+        lines.append("- README 摘要：")
+        lines.extend("  " + ln for ln in r["readme"].splitlines())
+    return "\n".join(lines)
+
+
+def cmd_inspect(args: argparse.Namespace) -> int:
+    repos = [s.strip() for s in (args.repos or []) if s.strip()]
+    if not repos:
+        print("用法错误：至少给一个 owner/repo", file=sys.stderr)
+        return 1
+    results = [
+        inspect_repo(r, readme_chars=args.readme_chars, gh=args.gh) for r in repos
+    ]
+    if args.json:
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+    else:
+        print("\n\n".join(_inspect_block(r) for r in results))
+    return 0 if any(not r.get("error") for r in results) else 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="github-repo-search",
+        description="GitHub 开源项目搜索/体检（stdlib-only；底层 gh CLI）",
+    )
+    parser.add_argument("--gh", default=None, help="gh 可执行文件（默认 gh）")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_search = sub.add_parser("search", help="搜索结果仓库并合并去重筛选")
+    p_search.add_argument(
+        "-q",
+        "--query",
+        action="append",
+        required=True,
+        help="搜索词（可多次；支持 GitHub 搜索语法，如 language:go / topic:cli）",
+    )
+    p_search.add_argument("--min-stars", type=int, default=MIN_STARS_DEFAULT)
+    p_search.add_argument("--days", type=int, default=DAYS_DEFAULT)
+    p_search.add_argument("--limit", type=int, default=LIMIT_DEFAULT)
+    p_search.add_argument(
+        "--sort", choices=["stars", "updated", "best-match"], default="stars"
+    )
+    p_search.add_argument("--json", action="store_true")
+    p_search.add_argument("--gh", default=argparse.SUPPRESS)
+
+    p_inspect = sub.add_parser(
+        "inspect", help="批量拉取候选仓库元数据 + release + README 摘要"
+    )
+    p_inspect.add_argument("repos", nargs="+", metavar="OWNER/REPO")
+    p_inspect.add_argument("--readme-chars", type=int, default=README_CHARS_DEFAULT)
+    p_inspect.add_argument("--json", action="store_true")
+    p_inspect.add_argument("--gh", default=argparse.SUPPRESS)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    args.gh = getattr(args, "gh", None) or "gh"
+    try:
+        if args.command == "search":
+            return cmd_search(args)
+        if args.command == "inspect":
+            return cmd_inspect(args)
+    except GhError as exc:
+        print(f"✗ {exc}", file=sys.stderr)
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

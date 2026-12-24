@@ -41,6 +41,7 @@
 | **redis-cli（缓存访问）** | 管 **Redis 访问**的 skill：连通探测／任意命令透传／键枚举。**判据来自 skill，连接取值来自项目 `## 缓存` 声明段 ＋ `.redis-cli.toml`** | 缓存工具（泛称） |
 | **svc-ops（服务编排）** | 管**本地服务生命周期**的 skill：服务表驱动的 start/stop/restart/status/health；PID/日志落盘、等就绪、端口**只回收监听者**。**判据来自 skill，服务表来自项目 `## 本地服务` 声明段 ＋ `.svc-ops.toml`** | 进程管理（泛称） |
 | **http-probe（接口调试）** | 管 **HTTP 探测**的 skill：任意方法／JSON 体／query／鉴权头；非 2xx 回显响应体、可选契约解包。**判据来自 skill，base_url/鉴权来自项目 `## 接口调试` 声明段 ＋ `.http-probe.toml`** | 接口测试（泛称） |
+| **github-repo-search（GitHub 项目搜索）** | 管 **GitHub 开源项目搜索与选型**的 skill：gh search repos 多查询合并去重/过滤排序 → gh api 取元数据 + latest release + README 摘要 → 对比推荐；WebSearch 仅候选不足时补线索并回 gh 验真。**只读、不装 MCP**，底层 `gh` CLI | GitHub 找项目 / 搜仓库（泛称） |
 | **skills.json** | 仓根的**机器可读** skill 清单（name/description/version/path）；由 `scripts/gen_skills_json.py` 从 `<name>.md` ＋ `<name>/VERSION` **派生**，`--check` 拦漂移 | — |
 | **软链安装（`install.sh`）** | 把本仓 skill 软链进工程（`.agents/skills/`＋`.claude/skills/`）的机制：**单一真源、改库即生效**；工程声明清单 `.agents/skills.txt`，快照 `.agents/skills.lock`。代价＝工程 clone 不自举（重跑补偿） | 复制入仓（旧法） |
 
