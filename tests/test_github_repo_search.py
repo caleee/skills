@@ -69,7 +69,7 @@ def _row(
     }
 
 
-def _run(argv, **patch_kw):
+def _run(argv):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         rc = gr.main(argv)
@@ -231,6 +231,20 @@ class TestSearchCommand(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("无候选", out.getvalue())
 
+    def test_non_list_json_is_error_and_exits_1(self):
+        args = argparse.Namespace(
+            query=["q"], min_stars=100, days=365, limit=5,
+            sort="stars", json=False, gh="gh",
+        )
+        with mock.patch.object(
+            gr.subprocess, "run", return_value=_proc(0, stdout='{"message":"oops"}')
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = gr.cmd_search(args)
+        self.assertEqual(rc, 1)
+        self.assertIn("非列表", err.getvalue())
+
     def test_json_output_passthrough(self):
         payload = json.dumps([_row("A/one", 800)])
         args = argparse.Namespace(
@@ -347,6 +361,7 @@ class TestInspectCommand(unittest.TestCase):
         item = gr.inspect_repo("not-a-repo")
         self.assertIn("error", item)
         self.assertIn("owner/repo", item["error"])
+        self.assertIn("url", item)
 
 
 if __name__ == "__main__":

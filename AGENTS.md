@@ -69,7 +69,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 - **时间线**：无
 - **环境事实落点**：本文件
 - **门禁命令**：测试 `python3 -m unittest discover -s tests`；构建 无；文档 无
-- **质量轮触发**：按需
+- **质量轮触发**：默认必须
 - **审查基准**：该 skill 的最新 Release tag `<skill>-v<ver>`（＝上次对外发布的版本）
 - **报告落点**：`.agents/reviews/`（同样不入仓）
 - **红线**（托管模式同样不做）：

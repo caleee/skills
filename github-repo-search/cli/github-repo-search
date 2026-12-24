@@ -226,6 +226,8 @@ def cmd_search(args: argparse.Namespace) -> int:
             continue
         if isinstance(rows, list):
             fetched.extend(rows)
+        else:
+            errors.append(f"[{q}] gh 返回非列表 JSON")
     for err in errors:
         print(f"⚠ {err}", file=sys.stderr)
     if errors and not fetched and len(queries) == len(errors):
@@ -271,7 +273,7 @@ def inspect_repo(
     """单个仓库体检：元数据 + latest release + README 摘要；失败返回带 error 的 dict。"""
     slug = slug.strip()
     if "/" not in slug or slug.startswith("/") or slug.endswith("/"):
-        return {"repo": slug, "error": "仓库格式应为 owner/repo"}
+        return {"repo": slug, "url": "", "error": "仓库格式应为 owner/repo"}
     url = f"https://github.com/{slug}"
     try:
         meta = json.loads(run_gh(["api", f"repos/{slug}"], gh=gh))
