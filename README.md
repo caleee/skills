@@ -22,6 +22,7 @@ Claude Code skill 集合 — 按需取用的可独立发布技能。
 | [http-probe](http-probe.md) | HTTP 探测与 API 调试 — 任意方法、JSON 体、鉴权头、契约解包 | agent 需调接口/探服务 |
 | [nested-repos](nested-repos.md) | 大仓/小仓双轨 Git 管理 — 双轨索引、初始化六步、LF 换行符、提交/推送确认、Zed 单仓面板 | 一个仓里嵌多个独立团队仓的人 |
 | [github-repo-search](github-repo-search.md) | GitHub 开源项目搜索 — gh 搜索主干、README/元数据对比，WebSearch 仅候选不足时补位并回 gh 验真 | 想找现成开源项目/做技术选型的人 |
+| [architecture-guide](architecture-guide.md) | 全量 IT 项目架构指导与规范 — 设计/重构/评审三流程、16 个按需加载的知识块、项目架构声明 | 要定架构/分层/模块边界、做架构评审或重构的开发者与 agent |
 
 更多能力见各 `SKILL.md`。
 

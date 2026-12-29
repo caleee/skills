@@ -24,6 +24,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 | http-probe | `http-probe.md` | `http-probe/` | HTTP 探测与 API 调试 — 任意方法/JSON 体/query/鉴权头 · 响应契约解包 |
 | nested-repos | `nested-repos.md` | `nested-repos/` | 大仓/小仓双轨 Git 管理 — 双轨索引/初始化六步/LF 换行符/提交推送确认/Zed 单仓面板与故障排查 |
 | github-repo-search | `github-repo-search.md` | `github-repo-search/` | GitHub 开源项目搜索 — gh search/api 为主干（关键词扩展/合并去重/README 体检），WebSearch 仅补位并回 gh 验真 |
+| architecture-guide | `architecture-guide.md` | `architecture-guide/` | 全量 IT 项目架构指导与规范 — 设计/重构/评审三流程 · 16 功能域判据块(按需加载) · 项目声明 `.architecture-guide.toml` |
 
 ## 文档层次（agent 视角）
 

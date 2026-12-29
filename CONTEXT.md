@@ -44,11 +44,12 @@
 | **github-repo-search（GitHub 项目搜索）** | 管 **GitHub 开源项目搜索与选型**的 skill：gh search repos 多查询合并去重/过滤排序 → gh api 取元数据 + latest release + README 摘要 → 对比推荐；WebSearch 仅候选不足时补线索并回 gh 验真。**只读、不装 MCP**，底层 `gh` CLI | GitHub 找项目 / 搜仓库（泛称） |
 | **skills.json** | 仓根的**机器可读** skill 清单（name/description/version/path）；由 `scripts/gen_skills_json.py` 从 `<name>.md` ＋ `<name>/VERSION` **派生**，`--check` 拦漂移 | — |
 | **软链安装（`install.sh`）** | 把本仓 skill 软链进工程（`.agents/skills/`＋`.claude/skills/`）的机制：**单一真源、改库即生效**；工程声明清单 `.agents/skills.txt`，快照 `.agents/skills.lock`。代价＝工程 clone 不自举（重跑补偿） | 复制入仓（旧法） |
+| **architecture-guide（架构指导）** | 管**软件架构判据/流程/声明**的 skill：三层结构 `SKILL.md`（路由）→ `flows/`（设计/重构/评审）→ `blocks/`（16 功能域知识块，按需加载）；判据 ID `AG-<块>-<条>`；取值来自项目声明（`AGENTS.md ## 架构` ＋ `.architecture-guide.toml`）；首版无内置脚本 | 架构规范/架构审查 skill（泛称） |
 
 ## 边界与引用
 
 - **正文归属**：判据只在各 skill 的 `SKILL.md`（单一真源）；本仓文档**不复述判据**，只写取值与指针。历史两次踩坑都是复述：全局路由行内联阈值（`MT-145`）、本仓 `## Plan 约束` 内联 plan-persist 的阈值与骨架（2026-09-30 已收拢为指针）。
-- **声明段**：项目 `AGENTS.md` 只写声明段——`## 工作流水线`（agent-pipeline：落点/命令/红线，模板见 `agent-pipeline/TEMPLATE.md`）与 `## 知识库`（llm-wiki：知识库取值，模板见 `llm-wiki/TEMPLATE.md`）、`## 办公文档`（office-docs：基线取值，模板见 `office-docs/TEMPLATE.md`）、`## 数据库`（mysql-cli：连接取值，模板见 `mysql-cli/TEMPLATE.md`）、`## 缓存`（redis-cli：连接取值，模板见 `redis-cli/TEMPLATE.md`）、`## 本地服务`（svc-ops：服务表，模板见 `svc-ops/TEMPLATE.md`）、`## 接口调试`（http-probe：base_url/鉴权，模板见 `http-probe/TEMPLATE.md`）；机器可读值写 `.llm-wiki.toml`／`.office-docs.toml`／`.mysql-cli.toml`／`.redis-cli.toml`／`.svc-ops.toml`／`.http-probe.toml`。
+- **声明段**：项目 `AGENTS.md` 只写声明段——`## 架构`（architecture-guide：风格/层/依赖规则/禁止依赖，模板见 `architecture-guide/TEMPLATE.md`）、`## 工作流水线`（agent-pipeline：落点/命令/红线，模板见 `agent-pipeline/TEMPLATE.md`）与 `## 知识库`（llm-wiki：知识库取值，模板见 `llm-wiki/TEMPLATE.md`）、`## 办公文档`（office-docs：基线取值，模板见 `office-docs/TEMPLATE.md`）、`## 数据库`（mysql-cli：连接取值，模板见 `mysql-cli/TEMPLATE.md`）、`## 缓存`（redis-cli：连接取值，模板见 `redis-cli/TEMPLATE.md`）、`## 本地服务`（svc-ops：服务表，模板见 `svc-ops/TEMPLATE.md`）、`## 接口调试`（http-probe：base_url/鉴权，模板见 `http-probe/TEMPLATE.md`）；机器可读值写 `.llm-wiki.toml`／`.office-docs.toml`／`.mysql-cli.toml`／`.redis-cli.toml`／`.svc-ops.toml`／`.http-probe.toml`／`.architecture-guide.toml`。
 - **本仓取值**：见根 `AGENTS.md` 的 `## 工作流水线` 段。
 
 ## 采纳

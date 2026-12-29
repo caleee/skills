@@ -226,3 +226,6 @@ sub2cfg/sample/real-*
 .codegraph/
 **/.DS_Store
 .pi/
+.idea/
+.openidea/
+.tmp/
