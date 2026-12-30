@@ -28,6 +28,30 @@
 dir = "docs/report/template"
 ```
 
+## 二·补、`.office-docs.toml` 的 `[docx]` 段（docx 域，可选）
+
+```toml
+[docx]
+# 模板 docx（render/build/verify 用；缺省 .office-docs/docx-template.docx，可 `office-docs docx init` 重建）
+template = "templates/接口文档模板.docx"
+# 骨架样例 md（仅 init 提示用，可选）
+skeleton = "templates/骨架样例.md"
+# 出口清洗规则集（JSON：common.report / common.replace 正则；未配置则只跑 docx 固有检查）
+clean_rules = "docs/delivery/clean-rules.json"
+# 对外稿允许写明的 IP 白名单（可选）
+allowed_ips = ["10.0.0.1"]
+# 正式交付目录与 md 真源影子目录（相对项目根；tree/build/verify/check --all 用）
+delivery_root = "交付文档"
+source_root = "交付文档-md源"
+# 正式交付目录允许的附件子目录对（非 Word 证据包；不要求 md 真源镜像）
+attachment_dirs = [["08系统测试", "05-性能测试结果附件"], ["10系统验收", "10.源代码"]]
+
+# 交付目录树结构真源：二级目录 → 三级目录 → [文档名, ...]
+[docx.tree."00项目立项"]
+"01-立项材料" = ["项目立项报告"]
+"02-合同与协议" = ["项目合同与协议"]
+```
+
 ## 三、最小可用步骤
 
 ```bash

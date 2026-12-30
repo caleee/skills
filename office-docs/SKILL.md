@@ -1,20 +1,21 @@
 ---
 name: office-docs
-description: 办公文档零依赖定点编辑 — PPTX 文字/形状/表格/连线/图片精确改（只改目标条目、可 diff 回填），XLSX 读取与 md→xlsx，含只读模板基线护栏
+description: 办公文档定点编辑与转换 — PPTX 文字/形状/表格/连线/图片精确改（只改目标条目、可 diff 回填），XLSX 读取与 md→xlsx，DOCX md→docx 渲染与出口自检/交付目录树；零 Python 依赖（docx 用本机 pandoc，figure 用 mmdc）
 user-invocable: true
 ---
 
 # office-docs — 办公文档定点编辑与转换
 
-用**零依赖**的方式精确修改 PPTX／读取 XLSX，让 agent 能改汇报材料的内容而不破坏版式。
+用**零依赖**的方式精确修改 PPTX／读取 XLSX／渲染与校验 DOCX，让 agent 能改汇报材料与交付文档而不破坏版式。
 
 > **一句话原则**：只改**目标字节**，其余原样保留——改动可 diff、可回填返源。判据来自本 skill；模板基线与配置**来自项目声明段**（模板见 [`TEMPLATE.md`](TEMPLATE.md)）。
 
 ## 定位与边界
 
-- **管「改内容」**：PPTX 的文字／形状／表格／连线／图片、增删页与行列、z-order；XLSX 的读取与 md 表格导入。
+- **管「改内容」与「出文档」**：PPTX 的文字／形状／表格／连线／图片、增删页与行列、z-order；XLSX 的读取与 md 表格导入；DOCX 的 md→docx 渲染、出口自检、交付目录树与批量构建校验。
 - **不管「做版式」**：字号／配色／布局的**设计**归人（WPS／PowerPoint）；本 skill 只做可控的定点编辑。
-- **零依赖**：PPTX 直接操作 OOXML zip 条目；XLSX 直接解析部件。**不引** `python-pptx`／`openpyxl`。仅 `check --render` 可选调用本机 PowerPoint 做自证。
+- **不管「内容清洗」**：哪些词不该出现在出口文件属**出口层治理**（`llm-wiki clean` 的规则集）；`docx check` 只是**读取项目配置的规则集**做门禁，可另配 `clean_rules`。
+- **零 Python 依赖**：PPTX／XLSX／DOCX 都直接操作 OOXML zip 条目，**不引** `python-pptx`／`openpyxl`／`python-docx`。外部工具仅在：`pptx check --render` 可选调用本机 PowerPoint；`docx render/build/verify/init` 调用本机 `pandoc`；`docx figure` 调用 `mmdc`。
 - **零项目路径假设**：本文件不出现任何具体项目路径；项目取值走 `AGENTS.md` 声明段 ＋ 项目根 `.office-docs.toml`。
 
 ---
@@ -45,7 +46,7 @@ user-invocable: true
 
 ## §3 命令面（`cli/office-docs`）
 
-本体 **stdlib-only**，分 `pptx` / `xlsx` 两域。
+本体 **stdlib-only**，分 `pptx` / `xlsx` / `docx` 三域。
 
 | 命令 | 作用 |
 |---|---|
@@ -66,8 +67,16 @@ user-invocable: true
 | `pptx text-fit` | **中文文本宽度估算**：折行数与所需高度；给 `--height` 反算最大字号，`--apply` 把字号压到放得下（只降不升） |
 | `xlsx dump <f>` | 工作表结构（值＋样式摘要＋合并＋行列尺寸） |
 | `xlsx from-md <md> --out <xlsx> [--append]` | md 管道表格 → xlsx（表头加粗＋冻结首行；`--append` 向已有文件追加工作表，表头须与首表一致） |
+| `docx init [--out <f>]` | 生成/重建接口文档模板 docx（pandoc 默认 reference 打补丁） |
+| `docx render <src.md> --out <X.docx>` | md → docx：静态目录（`<!-- TOC -->`）、页眉标题、表格列宽自适应、本地插图 |
+| `docx check <docx\|目录>... / --all` | 出口自检：内部编号／AI 字样／外链（含 rels）／IP／内部路径／XML 良构／重复 styleId／核心属性时间 |
+| `docx build [--only <前缀>]` | 按 `[docx.tree]` 批量渲染 md 真源 → 交付目录 Word，并逐份出口自检 |
+| `docx verify` | 校验交付目录 Word 与 md 真源一致（缺／过期／占位／多余／出口自检） |
+| `docx tree build\|check` | 交付目录树与 md 真源影子目录：幂等建树／镜像校验（含 `.gitkeep` 与附件子目录白名单） |
+| `docx figure <src.mmd> --out <X.png>` | mermaid 源 → PNG 插图（`mmdc`；兼容本机 Playwright Chromium） |
 
 > **旗标以 `office-docs <域> --help` 为准**——本表只给命令面与作用，**不复述旗标**（逐条罗列必与实现漂移）。
+> `docx` 域的取值（模板、清洗规则集、IP 白名单、交付目录树）走 `.office-docs.toml` 的 `[docx]` 段，模板见 [`TEMPLATE.md`](TEMPLATE.md)。
 
 **全局旗标**：`--json`（机器可读输出）／`--dry-run`（写操作只预演）／`--root`（钉项目根）／`--baseline-dir`（覆盖只读基线）。
 

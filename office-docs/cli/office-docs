@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""office-docs — 办公文档（PPTX/XLSX）零依赖定点编辑 CLI（`office-docs` skill）
+"""office-docs — 办公文档（PPTX/XLSX/DOCX）零依赖定点编辑与转换 CLI（`office-docs` skill）
 
 判据见 ../SKILL.md；项目配置见项目根 `.office-docs.toml`（模板见 ../TEMPLATE.md）。
 
-把 tenant `tz report` 域的通用能力抽成本 skill：**PPTX** 只改目标 `<a:t>` 文本字节、其余
+把 tenant `tz report`／`tz docx` 域的通用能力抽成本 skill：**PPTX** 只改目标 `<a:t>` 文本字节、其余
 zip 条目逐字保留（改动可 diff、可回填 md）；**XLSX** 零依赖读（值＋样式＋合并＋尺寸）与
-md 管道表格 → xlsx。**stdlib-only**（`pptx check --render` 可选调用本机 PowerPoint 做自证）。
+md 管道表格 → xlsx；**DOCX** md→docx 渲染（pandoc）、出口自检、交付目录树与批量构建校验。
+**stdlib-only**（`pptx check --render` 可选调用本机 PowerPoint；`docx render` 需本机 pandoc、
+`docx figure` 需 mmdc）。
 
 用法：
-  office-docs [--root DIR] [--baseline-dir DIR] [--json] [--dry-run] <pptx|xlsx> <子命令> [参数]
+  office-docs [--root DIR] [--baseline-dir DIR] [--json] [--dry-run] <pptx|xlsx|docx> <子命令> [参数]
   （cwd 不在项目根时用 `--root` 钉死；子命令细节见 `office-docs <域> --help`）
 
 项目根定位顺序：`--root` → `OFFICE_DOCS_ROOT` 环境变量 → 向上查找 `.office-docs.toml` → `.git`。
@@ -18,6 +20,8 @@ md 管道表格 → xlsx。**stdlib-only**（`pptx check --render` 可选调用�
 from __future__ import annotations
 
 import datetime as _dt
+import glob
+import html
 import json
 import os
 import re
@@ -29,7 +33,10 @@ import tempfile
 import unicodedata
 import zipfile
 from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
 from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape as xml_escape
 
 try:
     import tomllib
@@ -80,8 +87,9 @@ class Context:
 
 
 USAGE = """用法：
-  office-docs [--root DIR] [--baseline-dir DIR] [--json] [--dry-run] <pptx|xlsx> <子命令> [参数]
+  office-docs [--root DIR] [--baseline-dir DIR] [--json] [--dry-run] <pptx|xlsx|docx> <子命令> [参数]
 
+  office-docs docx ...（见 `office-docs docx --help`：init／render／check／build／verify／tree／figure）
   office-docs pptx ...（下方）
   office-docs xlsx dump  <file> [--sheet <显示名> | --index N] [--all] [--json]   工作表结构（值＋样式摘要＋合并）
   office-docs xlsx from-md <源.md> --out <目标.xlsx> [--table N] [--sheet <名>] [--list] [--force] [--append]
@@ -170,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         root = Path(env).expanduser().resolve() if env else _find_root()
     CFG["root"] = root
     CFG["baseline"] = _load_baseline(root, baseline_arg)
+    CFG["docx"] = _load_docx_config(root)
 
     ctx = Context(json_mode, dry_run)
     if not rest or rest[0] in ("-h", "--help"):
@@ -3480,6 +3489,1493 @@ def xlsx_main(args: list[str], ctx: Context) -> int:
     return 2
 
 
+
+# ==== docx 域：接口文档 docx 链（md→docx／出口自检／目录树／批量构建／mermaid 插图）====
+# 自 tenant `tzkit.docxcmd` 外置；项目取值见 `.office-docs.toml` 的 `[docx]` 段（模板见 ../TEMPLATE.md）。
+
+
+def _load_docx_config(root: Path) -> dict:
+    """读 `.office-docs.toml` 的 `[docx]` 段（缺省走内置默认；相对路径按项目根解析）。"""
+    f = root / ".office-docs.toml"
+    data: dict = {}
+    if f.exists() and tomllib is not None:
+        try:
+            data = tomllib.loads(f.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            data = {}
+    sec = data.get("docx") or {}
+
+    def _path(val, default_rel: str | None) -> Path | None:
+        if val is None:
+            return (root / default_rel).resolve() if default_rel else None
+        p = Path(str(val)).expanduser()
+        return p.resolve() if p.is_absolute() else (root / p).resolve()
+
+    tree_raw = sec.get("tree") or {}
+    tree: dict[str, dict[str, tuple[str, ...]]] = {}
+    for l2, l3s in tree_raw.items():
+        tree[str(l2)] = {str(l3): tuple(str(d) for d in (docs or ()))
+                         for l3, docs in (l3s or {}).items()}
+    attach = []
+    for item in sec.get("attachment_dirs") or []:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            attach.append((str(item[0]), str(item[1])))
+    return {
+        "root": root,
+        "template": _path(sec.get("template"), ".office-docs/docx-template.docx"),
+        "skeleton": _path(sec.get("skeleton"), None),
+        "clean_rules": _path(sec.get("clean_rules"), None),
+        "allowed_ips": frozenset(str(x) for x in (sec.get("allowed_ips") or [])),
+        "delivery_root": str(sec.get("delivery_root") or "docs/delivery-docx"),
+        "source_root": str(sec.get("source_root") or "docs/delivery-docx-md"),
+        "tree": tree,
+        "attachment_dirs": frozenset(attach),
+        "gitkeep": str(sec.get("gitkeep") or ".gitkeep"),
+    }
+
+
+def _docx_cfg() -> dict:
+    cfg = CFG.get("docx")
+    if cfg is None:
+        root = CFG.get("root") or Path.cwd()
+        cfg = _load_docx_config(Path(root))
+        CFG["docx"] = cfg
+    return cfg
+
+
+TITLE_PLACEHOLDER = "{{DOC_TITLE}}"
+
+#: 目录占位标记（render 时替换为静态目录）。
+TOC_MARKER = "<!-- TOC -->"
+
+#: 静态目录收录到几级标题（四级是表名一类，逐个进目录会重复到没法看）。
+TOC_DEPTH = 3
+
+#: 分页占位标记（render 时替换为 raw openxml 分页符；pandoc 的 docx 写出器不认 `\\newpage`）。
+PAGEBREAK_MARKER = "<!-- PAGEBREAK -->"
+
+_PAGEBREAK_XML = ('```{=openxml}\n'
+                  '<w:p><w:r><w:br w:type="page"/></w:r></w:p>\n'
+                  '```')
+
+# ---- 版式参数（改这里＝改模板长相） -------------------------------------
+BODY_FONT = "仿宋"
+HEAD_FONT = "微软雅黑"
+CODE_FONT = "Consolas"
+BODY_SZ = 21  # 五号（half-points）
+TABLE_SZ = 18  # 小五
+HEAD_SZ = {1: 32, 2: 28, 3: 24, 4: 21}  # 三号／四号／小四／五号
+TITLE_SZ = 44
+
+
+# ==== 公共 ================================================================
+
+def _pandoc() -> str:
+    exe = shutil.which("pandoc")
+    if not exe:
+        raise RuntimeError("找不到 pandoc：`brew install pandoc` 后重试")
+    return exe
+
+
+#: 固定 zip 条目时间：pandoc 的默认 reference 每次都带当前时间戳，不归一则 `init` 不幂等。
+_FIXED_DATE = (1980, 1, 1, 0, 0, 0)
+
+
+def _zipinfo(name: str) -> zipfile.ZipInfo:
+    zi = zipfile.ZipInfo(name, date_time=_FIXED_DATE)
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.external_attr = 0o644 << 16
+    return zi
+
+
+def _rfonts(font: str) -> str:
+    return (f'<w:rFonts w:ascii="{font}" w:eastAsia="{font}" '
+            f'w:hAnsi="{font}" w:cs="{font}" />')
+
+
+def _replace_style(styles: str, style_id: str, block: str) -> str:
+    pat = re.compile(r'<w:style [^>]*w:styleId="%s".*?</w:style>' % re.escape(style_id), re.S)
+    if not pat.search(styles):
+        raise RuntimeError(f"模板缺失样式 {style_id}（pandoc 版本变了？）")
+    return pat.sub(lambda _m: block, styles, count=1)
+
+
+def _ensure_style(styles: str, style_id: str, block: str) -> str:
+    """样式不存在则**追加**（pandoc 会为代码块临时造 `SourceCode`，这里提前定义好）。"""
+    if re.search(r'w:styleId="%s"' % re.escape(style_id), styles):
+        return _replace_style(styles, style_id, block)
+    return styles.replace("</w:styles>", block + "</w:styles>")
+
+
+def _style_block(style_id: str, name: str, *, font: str, size: int,
+                 bold: bool = False, keep: bool = False, outline: int | None = None,
+                 jc: str | None = None, before: int | None = None,
+                 after: int | None = None) -> str:
+    ppr = []
+    if keep:
+        ppr.append("<w:keepNext /><w:keepLines />")
+    if before is not None or after is not None:
+        ppr.append(f'<w:spacing w:before="{before or 0}" w:after="{after or 0}" />')
+    if jc:
+        ppr.append(f'<w:jc w:val="{jc}" />')
+    if outline is not None:
+        ppr.append(f'<w:outlineLvl w:val="{outline}" />')
+    return (
+        f'<w:style w:type="paragraph" w:styleId="{style_id}">'
+        f'<w:name w:val="{name}" />'
+        f'<w:basedOn w:val="Normal" /><w:next w:val="BodyText" /><w:qFormat />'
+        f'<w:pPr>{"".join(ppr)}</w:pPr>'
+        f'<w:rPr>{_rfonts(font)}'
+        f'{"<w:b /><w:bCs />" if bold else ""}'
+        f'<w:sz w:val="{size}" /><w:szCs w:val="{size}" />'
+        f'</w:rPr></w:style>'
+    )
+
+
+# ==== init：由 pandoc 默认 reference 打补丁 ================================
+
+_HEADER_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="1" w:color="BFBFBF"/></w:pBdr><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="{font}" w:eastAsia="{font}" w:hAnsi="{font}"/><w:color w:val="808080"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">{title}</w:t></w:r></w:p></w:hdr>"""
+
+_FOOTER_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="{font}" w:eastAsia="{font}"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">第 </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:rFonts w:ascii="{font}" w:eastAsia="{font}"/><w:sz w:val="18"/></w:rPr><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:rPr><w:rFonts w:ascii="{font}" w:eastAsia="{font}"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve"> 页</w:t></w:r></w:p></w:ftr>"""
+
+_SECTPR = ("<w:sectPr>"
+           '<w:headerReference w:type="default" r:id="rIdHdr1" />'
+           '<w:footerReference w:type="default" r:id="rIdFtr1" />'
+           '<w:footnotePr><w:numRestart w:val="eachSect" /></w:footnotePr>'
+           '<w:pgSz w:w="11905" w:h="16838" />'
+           '<w:pgMar w:top="1361" w:right="1417" w:bottom="1361" w:left="1417" '
+           'w:header="720" w:footer="720" w:gutter="0" />'
+           '<w:cols w:space="720" />'
+           "</w:sectPr>")
+
+
+def _patch_styles(styles: str) -> str:
+    normal = (
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
+        '<w:name w:val="Normal" /><w:qFormat />'
+        '<w:pPr><w:spacing w:line="360" w:lineRule="auto" /></w:pPr>'
+        f'<w:rPr>{_rfonts(BODY_FONT)}<w:sz w:val="{BODY_SZ}" /><w:szCs w:val="{BODY_SZ}" /></w:rPr>'
+        "</w:style>"
+    )
+    styles = _replace_style(styles, "Normal", normal)
+    for lvl, size in HEAD_SZ.items():
+        styles = _replace_style(
+            styles, f"Heading{lvl}",
+            _style_block(f"Heading{lvl}", f"heading {lvl}", font=HEAD_FONT, size=size,
+                         bold=True, keep=True, outline=lvl - 1,
+                         before={1: 360, 2: 240, 3: 200, 4: 160}[lvl], after=80),
+        )
+    styles = _replace_style(
+        styles, "Title",
+        _style_block("Title", "Title", font=HEAD_FONT, size=TITLE_SZ, bold=True, jc="center", after=240),
+    )
+    # 副标题：默认 reference 用的是主题东亚字体（majorEastAsia），不换会与封面主标题不一致
+    styles = _replace_style(
+        styles, "Subtitle",
+        _style_block("Subtitle", "Subtitle", font=HEAD_FONT, size=28, jc="center", after=240),
+    )
+    # 代码块／行内代码：等宽字体（否则继承正文仿宋，JSON 会变成方块阵）
+    styles = _ensure_style(
+        styles, "SourceCode",
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="SourceCode">'
+        '<w:name w:val="Source Code" /><w:basedOn w:val="Normal" /><w:qFormat />'
+        '<w:pPr><w:wordWrap w:val="off" />'
+        '<w:shd w:val="clear" w:color="auto" w:fill="F7F7F7" />'
+        '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto" />'
+        '<w:ind w:left="113" /></w:pPr>'
+        f'<w:rPr>{_rfonts(CODE_FONT)}<w:sz w:val="{TABLE_SZ}" /><w:szCs w:val="{TABLE_SZ}" /></w:rPr>'
+        "</w:style>",
+    )
+    styles = _ensure_style(
+        styles, "VerbatimChar",
+        '<w:style w:type="character" w:styleId="VerbatimChar">'
+        '<w:name w:val="Verbatim Char" /><w:basedOn w:val="DefaultParagraphFont" />'
+        f'<w:rPr>{_rfonts(CODE_FONT)}<w:sz w:val="{TABLE_SZ}" /></w:rPr></w:style>',
+    )
+    # 表格：全框线 + 首行加粗浅灰底（条件格式；pandoc 只标 tblHeader，不定义样式）
+    styles = _replace_style(
+        styles, "Table",
+        '<w:style w:type="table" w:default="1" w:styleId="Table"><w:name w:val="Table" />'
+        '<w:basedOn w:val="TableNormal" /><w:qFormat />'
+        '<w:tblPr><w:tblInd w:w="0" w:type="dxa" />'
+        '<w:tblBorders>'
+        '<w:top w:val="single" w:sz="4" w:space="0" w:color="808080" />'
+        '<w:left w:val="single" w:sz="4" w:space="0" w:color="808080" />'
+        '<w:bottom w:val="single" w:sz="4" w:space="0" w:color="808080" />'
+        '<w:right w:val="single" w:sz="4" w:space="0" w:color="808080" />'
+        '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="808080" />'
+        '<w:insideV w:val="single" w:sz="4" w:space="0" w:color="808080" />'
+        '</w:tblBorders>'
+        '<w:tblCellMar><w:top w:w="40" w:type="dxa" /><w:left w:w="108" w:type="dxa" />'
+        '<w:bottom w:w="40" w:type="dxa" /><w:right w:w="108" w:type="dxa" /></w:tblCellMar>'
+        '</w:tblPr>'
+        f'<w:rPr><w:sz w:val="{TABLE_SZ}" /><w:szCs w:val="{TABLE_SZ}" /></w:rPr>'
+        '<w:tblStylePr w:type="firstRow">'
+        '<w:pPr><w:spacing w:before="0" w:after="0" /></w:pPr>'
+        '<w:rPr><w:b /><w:bCs /></w:rPr>'
+        '<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2" /></w:tcPr>'
+        '</w:tblStylePr>'
+        "</w:style>",
+    )
+    # 目录：静态目录用 TOC1～TOC3 段样式（无项目符号；逐级缩进 2 字符）
+    for lvl, indent in ((1, 0), (2, 420), (3, 840)):
+        ind = f'<w:ind w:left="{indent}" />' if indent else ""
+        bold = "<w:b /><w:bCs />" if lvl == 1 else ""
+        styles = _ensure_style(
+            styles, f"TOC{lvl}",
+            f'<w:style w:type="paragraph" w:styleId="TOC{lvl}">'
+            f'<w:name w:val="toc {lvl}" /><w:basedOn w:val="Normal" /><w:next w:val="Normal" /><w:qFormat />'
+            f'<w:pPr><w:spacing w:before="0" w:after="40" />{ind}</w:pPr>'
+            f'<w:rPr>{_rfonts(BODY_FONT)}<w:sz w:val="{BODY_SZ}" /><w:szCs w:val="{BODY_SZ}" />{bold}</w:rPr>'
+            "</w:style>",
+        )
+    # 插图：图段落居中；图注居中、非斜体、小五
+    styles = _replace_style(
+        styles, "Figure",
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Figure">'
+        '<w:name w:val="Figure" /><w:basedOn w:val="Normal" /><w:qFormat />'
+        '<w:pPr><w:jc w:val="center" /><w:spacing w:before="120" w:after="40" /></w:pPr>'
+        "</w:style>",
+    )
+    styles = _replace_style(
+        styles, "CaptionedFigure",
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="CaptionedFigure">'
+        '<w:name w:val="Captioned Figure" /><w:basedOn w:val="Figure" /><w:qFormat />'
+        '<w:pPr><w:keepNext /></w:pPr>'
+        "</w:style>",
+    )
+    styles = _replace_style(
+        styles, "ImageCaption",
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="ImageCaption">'
+        '<w:name w:val="Image Caption" /><w:basedOn w:val="Caption" /><w:qFormat />'
+        '<w:pPr><w:jc w:val="center" /><w:spacing w:before="40" w:after="160" /></w:pPr>'
+        f'<w:rPr>{_rfonts(BODY_FONT)}<w:i w:val="0" />'
+        f'<w:sz w:val="{TABLE_SZ}" /><w:szCs w:val="{TABLE_SZ}" /></w:rPr>'
+        "</w:style>",
+    )
+    return styles
+
+
+def build_template(out: Path) -> Path:
+    """由 `pandoc --print-default-data-file reference.docx` 打补丁生成模板。"""
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "reference.docx"
+        base.write_bytes(subprocess.run(
+            [_pandoc(), "--print-default-data-file", "reference.docx"],
+            check=True, capture_output=True).stdout)
+
+        out.parent.mkdir(parents=True, exist_ok=True)
+        # 先写临时文件再原子替换：patch 中途抛错不能留下半截的仓内模板；
+        # 临时文件名刻意生僻（非 `.tmp.docx`），崩溃时也不会在仓内留下像样文件名
+        fd, tmp_name = tempfile.mkstemp(dir=out.parent, suffix=".docx")
+        os.close(fd)
+        tmp_out = Path(tmp_name)
+        try:
+            _write_template(base, tmp_out)
+            os.replace(tmp_out, out)
+        finally:
+            if tmp_out.exists():  # 失败时清掉临时件，不让仓内留垃圾
+                tmp_out.unlink()
+    return out
+
+
+def _write_template(base: Path, tmp_out: Path) -> None:
+    with zipfile.ZipFile(base) as zin, zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/styles.xml":
+                data = _patch_styles(data.decode("utf-8")).encode("utf-8")
+            elif item.filename == "word/document.xml":
+                s = data.decode("utf-8")
+                s = re.sub(r"<w:sectPr[^>]*>.*?</w:sectPr>", _SECTPR, s, count=1, flags=re.S)
+                if "rIdHdr1" not in s:  # 静默失效比报错更糟：页眉页脚会整个丢
+                    raise RuntimeError("模板 sectPr 替换失败（pandoc 默认 reference 结构变了）")
+                data = s.encode("utf-8")
+            elif item.filename == "word/_rels/document.xml.rels":
+                s = data.decode("utf-8")
+                s = s.replace("</Relationships>", (
+                    '<Relationship Id="rIdHdr1" Type="http://schemas.openxmlformats.org/'
+                    'officeDocument/2006/relationships/header" Target="header1.xml" />'
+                    '<Relationship Id="rIdFtr1" Type="http://schemas.openxmlformats.org/'
+                    'officeDocument/2006/relationships/footer" Target="footer1.xml" />'
+                    "</Relationships>"))
+                data = s.encode("utf-8")
+            elif item.filename == "[Content_Types].xml":
+                s = data.decode("utf-8")
+                s = s.replace("</Types>", (
+                    '<Override PartName="/word/header1.xml" ContentType="application/vnd.'
+                    'openxmlformats-officedocument.wordprocessingml.header+xml" />'
+                    '<Override PartName="/word/footer1.xml" ContentType="application/vnd.'
+                    'openxmlformats-officedocument.wordprocessingml.footer+xml" />'
+                    "</Types>"))
+                data = s.encode("utf-8")
+            zout.writestr(_zipinfo(item.filename), data)
+        zout.writestr(_zipinfo("word/header1.xml"),
+                      _HEADER_XML.format(font=HEAD_FONT, title=TITLE_PLACEHOLDER))
+        zout.writestr(_zipinfo("word/footer1.xml"), _FOOTER_XML.format(font=BODY_FONT))
+
+
+# ==== render：md → docx ====================================================
+
+def _headings(md: str) -> list[tuple[int, str]]:
+    """抽取标题（跳过 ``` 与 ~~~ 围栏内的行；去掉 ATX 收尾的 `#`）。"""
+    out: list[tuple[int, str]] = []
+    fence: str | None = None
+    for line in md.splitlines():
+        stripped = line.lstrip()
+        if fence:
+            if stripped.startswith(fence):
+                fence = None
+            continue
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            fence = stripped[:3]
+            continue
+        m = re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
+        if m:
+            out.append((len(m.group(1)), re.sub(r"\s+#+\s*$", "", m.group(2))))
+    return out
+
+
+def _front_matter(md: str) -> dict[str, str]:
+    """读极简 YAML 头（只认 `key: value` 单行，够用且不引依赖）。
+
+    闭合锚点要求**整行是 `---`**——否则正文里的分隔线会被误当头部结尾。
+    """
+    if not re.match(r"^---[ \t]*\r?\n", md):
+        return {}
+    m = re.search(r"^---[ \t]*$", md[3:], re.M)
+    if not m:
+        return {}
+    meta: dict[str, str] = {}
+    for line in md[: m.start() + 3].splitlines()[1:]:
+        if ":" in line and not line.startswith((" ", "\t", "#")):
+            k, v = line.split(":", 1)
+            meta[k.strip()] = v.strip().strip("\"'")
+    return meta
+
+
+#: markdown 需转义的 ASCII 标点（目录条目作为段落文本插入，不能触发列表／强调／HTML／属性语法）。
+_MD_ESCAPE = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:])")
+_CODE_SPAN = re.compile(r"(`+)(.+?)\1")
+_INLINE_IMG = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_INLINE_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_HTML_TAG = re.compile(r"<[^>]+>")
+_ATTR_ID = re.compile(r"\s*\{#[^}]*\}\s*$")
+_EMPH = re.compile(r"(\*\*|\*|~~)")
+
+
+def _toc_escape(text: str) -> str:
+    """把标题的 markdown 行内写法规约成纯文本并转义为段落文本。
+
+    目录条目须与正文标题显示一致（去代码反引号／强调／HTML／尾属性），同时避免
+    「1. 总则」被 pandoc 当有序列表、「<tag>」被当 HTML、「:::」破坏 fenced div。
+    """
+    codes: list[str] = []
+
+    def stash(m: re.Match[str]) -> str:
+        codes.append(m.group(2).strip())
+        return f"\x00{len(codes) - 1}\x00"
+
+    t = _CODE_SPAN.sub(stash, text)
+    t = _INLINE_IMG.sub(r"\1", t)
+    t = _INLINE_LINK.sub(r"\1", t)
+    t = _HTML_TAG.sub("", t)
+    t = _ATTR_ID.sub("", t)
+    t = _EMPH.sub("", t)
+    t = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|<>~:])", r"\1", t)
+    t = re.sub("\x00(\\d+)\x00", lambda m: codes[int(m.group(1))], t)
+    return _MD_ESCAPE.sub(r"\\\1", t)
+
+
+def _static_toc(body: str) -> str:
+    """生成静态目录：只收**目录标记之后**的标题，逐级套模板的 `toc 1`～`toc 3` 段样式（无项目符号）。
+
+    以标记为界（而不是「首个 H1」）——封面/修订记录天然在标记之前，
+    无 YAML 标题的稿件也不会把首章误当文档标题丢掉。
+    `custom-style` 用模板既有样式名（`toc N`），避免 pandoc 再合成同名重复 styleId。
+    """
+    blocks = []
+    for lvl, text in _headings(body):
+        if lvl > TOC_DEPTH:  # 四级标题（如每个接口的「请求主表」）不进目录，否则重复到没法看
+            continue
+        blocks.append(f'::: {{custom-style="toc {lvl}"}}\n{_toc_escape(text)}\n:::')
+    return "\n\n".join(blocks) if blocks else "（无标题）"
+
+
+def validate_markdown(md: str) -> None:
+    """结构校验：ATX 标题前必须空行（否则 pandoc 视为上一段续行，正文丢标题而目录仍有）。"""
+    fence: str | None = None
+    prev = ""
+    for lineno, line in enumerate(md.splitlines(), 1):
+        st = line.lstrip()
+        if fence:
+            if st.startswith(fence):
+                fence = None
+            prev = line
+            continue
+        if st.startswith("```") or st.startswith("~~~"):
+            fence = st[:3]
+            prev = line
+            continue
+        if re.match(r"^#{1,6}\s+", line) and prev.strip():
+            raise RuntimeError(f"标题前缺少空行（第 {lineno} 行）：{line.strip()}")
+        prev = line
+
+
+def _doc_title(md: str, fallback: str = "") -> str:
+    """页眉标题：YAML `title` ＞ 首个不带序号的 H1 ＞ 文件名。
+
+    带序号的 H1（如「1 概述」）不是文档标题，拿来当页眉会很难看。
+    """
+    if title := _front_matter(md).get("title"):
+        return title
+    for lvl, text in _headings(md):
+        if lvl == 1 and not re.match(r"^\d", text):
+            return text
+    return fallback
+
+
+#: markdown 内联图片引用（`![alt](path "title")`；路径可写成 `<带空格路径>` 或含一级平衡括号）。
+_IMAGE_INLINE = re.compile(
+    r"(?<!\\)!\[(?:[^\]\\]|\\.)*\]\(\s*"
+    r"(<[^>\n]*>|(?:[^\s()\\]|\\.|\([^()\s]*\))+)"
+    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
+)
+#: 参考式图片：`![alt][id]`／`![alt][]`／`![alt]`（shortcut）与 `[id]: path` 定义。
+_REF_DEF = re.compile(r"^[ ]{0,3}\[([^\]]+)\]:\s*(<[^>\n]*>|\S+)", re.M)
+_REF_FULL = re.compile(r"(?<!\\)!\[((?:[^\]\\]|\\.)*)\]\[([^\]]*)\]")
+_REF_SHORTCUT = re.compile(r"(?<!\\)!\[((?:[^\]\\]|\\.)*)\](?![\[(])")
+#: 图片源是外链／绝对路径（含协议、`//` 与 Windows 盘符）——交付文档一律本地相对引用。
+_IMAGE_EXTERNAL = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//)")
+
+
+def _strip_code(md: str) -> str:
+    """去掉围栏代码块与成对等长反引号行内代码，避免把示例里的图片语法当真实引用。"""
+    out: list[str] = []
+    fence: str | None = None
+    for line in md.splitlines():
+        s = line.lstrip()
+        if fence:
+            if s.startswith(fence):
+                fence = None
+            continue
+        if s.startswith("```") or s.startswith("~~~"):
+            fence = s[:3]
+            continue
+        out.append(line)
+    return re.sub(r"(`+)(?:(?!\1).)*?\1", "", "\n".join(out), flags=re.S)
+
+
+def _norm_ref_id(raw: str) -> str:
+    return re.sub(r"\s+", " ", raw.strip()).lower()
+
+
+def _check_image_target(raw: str, base_dir: Path, seen: set[str]) -> None:
+    target = raw[1:-1].strip() if raw.startswith("<") and raw.endswith(">") else raw
+    if target in seen:
+        return
+    seen.add(target)
+    decoded = unquote(target)
+    if any(_IMAGE_EXTERNAL.match(t) or Path(t).is_absolute() for t in (target, decoded)):
+        raise RuntimeError(f"图片须为相对 md 所在目录的本地文件：{target}（不支持外链／绝对路径）")
+    base = base_dir.resolve()
+    candidates = [base / decoded, base / target]
+    path = next((c.resolve() for c in candidates if c.exists()), candidates[0].resolve())
+    if not path.is_relative_to(base):
+        raise RuntimeError(f"图片须位于 md 所在目录内：{target}（相对 {base_dir}）")
+    if not path.is_file():
+        raise RuntimeError(f"图片不存在：{target}（相对 {base_dir}）")
+
+
+def validate_images(md: str, base_dir: Path) -> None:
+    """校验 md 图片引用（内联＋参考式）：仅允许 md 所在目录内的本地相对文件；缺失／外链直接报错。"""
+    text = _strip_code(md)
+    seen: set[str] = set()
+    for raw in _IMAGE_INLINE.findall(text):
+        _check_image_target(raw, base_dir, seen)
+
+    defs = {_norm_ref_id(m.group(1)): m.group(2) for m in _REF_DEF.finditer(text)}
+    if not defs:
+        return
+    used: list[str] = []
+    for m in _REF_FULL.finditer(text):
+        alt, ref = m.group(1), m.group(2)
+        used.append(_norm_ref_id(ref if ref.strip() else alt))
+    for m in _REF_SHORTCUT.finditer(text):
+        used.append(_norm_ref_id(m.group(1)))
+    for rid in used:
+        if rid in defs:
+            _check_image_target(defs[rid], base_dir, seen)
+
+
+#: render 依赖的模板约定（与 `_patch_styles`／`build_template` 保持一致）。
+_TEMPLATE_STYLES = ("TOC1", "TOC2", "TOC3", "Table", "Figure", "CaptionedFigure", "ImageCaption")
+
+
+def validate_template(template: Path) -> None:
+    """校验模板具备必需样式与页眉标题占位符（缺了会静默丢缩进／页眉，不静默降级）。"""
+    try:
+        with zipfile.ZipFile(template) as z:
+            names = set(z.namelist())
+            if "word/styles.xml" not in names or "word/header1.xml" not in names:
+                raise RuntimeError(f"模板缺少必需部件：{template}（先跑 `tz docx init`）")
+            sx = z.read("word/styles.xml").decode("utf-8", "ignore")
+            header = z.read("word/header1.xml").decode("utf-8", "ignore")
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise RuntimeError(f"模板无法读取：{template}（{exc}）") from exc
+    missing = [sid for sid in _TEMPLATE_STYLES if f'w:styleId="{sid}"' not in sx]
+    if missing:
+        raise RuntimeError(f"模板缺少样式 {', '.join(missing)}（{template}；先跑 `tz docx init`）")
+    if TITLE_PLACEHOLDER not in header:
+        raise RuntimeError(f"模板页眉缺少标题占位符 {TITLE_PLACEHOLDER}（{template}；先跑 `tz docx init`）")
+
+
+def _dx_render(src: Path, out: Path, template: Path, title: str | None) -> Path:
+    md = src.read_text(encoding="utf-8")
+    validate_template(template)
+    validate_markdown(md)
+    validate_images(md, src.parent)
+    if TOC_MARKER in md:
+        before, _, after = md.partition(TOC_MARKER)
+        md = before + _static_toc(after) + after
+    md = md.replace(PAGEBREAK_MARKER, _PAGEBREAK_XML)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # 先渲染到临时文件，注入页眉后再原子替换——半成品不能覆盖同名旧产物
+    fd, tmp_name = tempfile.mkstemp(dir=out.parent, suffix=".docx")
+    os.close(fd)
+    tmp_out = Path(tmp_name)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_md = Path(td) / "body.md"
+            tmp_md.write_text(md, encoding="utf-8")
+            proc = subprocess.run(
+                [_pandoc(), str(tmp_md), "-f", "markdown", "-t", "docx",
+                 f"--resource-path={src.parent.resolve()}",
+                 f"--reference-doc={template}", "-o", str(tmp_out)],
+                capture_output=True, text=True,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"pandoc 渲染失败：{proc.stderr.strip() or proc.returncode}")
+        _inject_header_title(tmp_out, title or _doc_title(md, src.stem))
+        os.replace(tmp_out, out)
+    finally:
+        if tmp_out.exists():
+            tmp_out.unlink()
+    return out
+
+
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def _display_len(text: str) -> int:
+    """文本显示宽度（中文等宽字符按 2、ASCII 按 1）。"""
+    return sum(2 if ord(ch) > 0x2E7F else 1 for ch in text)
+
+
+def _fit_table(tbl: ET.Element, w: str, content_width: int) -> None:
+    """按内容重排一张表的 gridCol 与 tcW；含合并单元格／嵌套表的表保持原样。"""
+    grid = tbl.find(w + "tblGrid")
+    cols_el = grid.findall(w + "gridCol") if grid is not None else []
+    n = len(cols_el)
+    if n < 2:
+        return
+    if tbl.find(".//" + w + "gridSpan") is not None:
+        return
+    rows = tbl.findall(w + "tr")
+    for tr in rows:
+        for tc in tr.findall(w + "tc"):
+            if tc.find(".//" + w + "tbl") is not None:
+                return
+    weights = [1] * n
+    for tr in rows:
+        for ci, tc in enumerate(tr.findall(w + "tc")[:n]):
+            text = "".join(t.text or "" for t in tc.iter(w + "t"))
+            weights[ci] = max(weights[ci], _display_len(text))
+    weights = [min(max(x, 6), 45) for x in weights]
+    total_orig = content_width if content_width > 0 else sum(int(gc.get(w + "w", "0") or 0) for gc in cols_el)
+    min_col = 900  # ≈1.59cm：窄列至少容纳 3～4 个汉字（含单元格左右边距）
+    if total_orig < min_col * n:
+        new_cols = [max(1, int(total_orig * x / sum(weights))) for x in weights]
+    else:
+        new_cols = [0] * n
+        active, remaining = list(range(n)), total_orig
+        while active:
+            tw = sum(weights[i] for i in active)
+            too_small = [i for i in active if remaining * weights[i] / tw < min_col]
+            if not too_small:
+                for i in active:
+                    new_cols[i] = int(remaining * weights[i] / tw)
+                break
+            for i in too_small:
+                new_cols[i] = min_col
+                remaining -= min_col
+                active.remove(i)
+    new_cols[new_cols.index(max(new_cols))] += total_orig - sum(new_cols)
+    for gc, width in zip(cols_el, new_cols):
+        gc.set(w + "w", str(width))
+    for tr in rows:
+        for tc, width in zip(tr.findall(w + "tc")[:n], new_cols):
+            tcpr = tc.find(w + "tcPr")
+            if tcpr is None:
+                tcpr = ET.Element(w + "tcPr")
+                tc.insert(0, tcpr)
+            tcw = tcpr.find(w + "tcW")
+            if tcw is None:
+                tcw = ET.Element(w + "tcW")
+                tcpr.insert(0, tcw)
+            tcw.set(w + "w", str(width))
+            tcw.set(w + "type", "dxa")
+
+
+def _page_text_width(root: ET.Element, w: str) -> int:
+    """取模板 sectPr 的版心宽（pgSz.w − 左右边距），取不到返回 0。"""
+    sect = root.find(".//" + w + "sectPr")
+    if sect is None:
+        return 0
+    pg = sect.find(w + "pgSz")
+    mar = sect.find(w + "pgMar")
+    if pg is None or mar is None:
+        return 0
+    try:
+        return int(pg.get(w + "w", "0")) - int(mar.get(w + "left", "0")) - int(mar.get(w + "right", "0"))
+    except ValueError:
+        return 0
+
+
+def _autofit_tables(xml: str) -> str:
+    """按单元格内容重分配表格列宽（pandoc 对 pipe 表一律等分列宽，窄列被挤到频繁折行）。
+
+    用 ElementTree 处理表格结构（嵌套表各自处理、含合并单元格的表保持原样）；列宽按内容最大
+    显示宽度加权、夹在 [6, 45]，窄列下限 900 twips，总宽取版心宽。只改 `gridCol`／`tcW`。
+    """
+    if "<w:tbl" not in xml:
+        return xml
+    decl_match = re.match(r"\s*(<\?xml[^>]*\?>)", xml)
+    decl = decl_match.group(1) if decl_match else ""
+    root_tag = re.search(r"<w:document\b[^>]*>", xml, re.S)
+    if root_tag and not decl_match:
+        decl = ""
+    # 注册原文档声明的命名空间前缀，ET 序列化时保持 w:/r:/wp: 等前缀不变
+    for prefix, uri in re.findall(r'xmlns(?::([\w.-]+))?="([^"]+)"', xml):
+        try:
+            ET.register_namespace(prefix, uri)
+        except ValueError:
+            pass
+    root = ET.fromstring(xml)
+    w = f"{{{W_NS}}}"
+    content_width = _page_text_width(root, w)
+    for tbl in list(root.iter(w + "tbl")):
+        _fit_table(tbl, w, content_width)
+    body = ET.tostring(root, encoding="unicode")
+    if decl:
+        body = decl + "\n" + body
+    # ET 只输出实际用到的命名空间；根节点被 mc:Ignorable 等引用的声明如未用须补回
+    if root_tag:
+        orig_ns = re.findall(r'xmlns(?::[\w.-]+)?="[^"]+"', root_tag.group(0))
+        out_m = re.match(r"<w:document\b[^>]*>", body, re.S)
+        if out_m:
+            have = set(re.findall(r'xmlns(?::[\w.-]+)?="[^"]+"', out_m.group(0)))
+            add = " ".join(ns for ns in orig_ns if ns not in have)
+            if add:
+                patched = out_m.group(0)[:-1] + " " + add + ">"
+                body = body[:out_m.start()] + patched + body[out_m.end():]
+    return body
+
+
+def _normalize_core(data: bytes, title: str) -> bytes:
+    """去除 `docProps/core.xml` 的创建/修改时间字段并补齐空标题（保证字节可复现）。
+
+    交付口径（`MT-312`／`D-413`）：交付文档不得出现文档创建/修改时间，故直接
+    移除 `dcterms:created`／`dcterms:modified` 元素（原本 pandoc 会写入当前时间）。
+    """
+    s = data.decode("utf-8")
+    s = re.sub(r"\s*<dcterms:(?:created|modified)\b[^>]*/>", "", s)
+    s = re.sub(
+        r"\s*<dcterms:(?:created|modified)\b[^>]*>.*?</dcterms:(?:created|modified)>",
+        "", s, flags=re.S,
+    )
+    if re.search(r"<dc:title>\s*</dc:title>|<dc:title\s*/>", s):
+        safe = xml_escape(title)
+        s = re.sub(r"<dc:title>\s*</dc:title>|<dc:title\s*/>",
+                   lambda _m: f"<dc:title>{safe}</dc:title>", s, count=1)
+    return s.encode("utf-8")
+
+
+def _inject_header_title(docx: Path, title: str) -> None:
+    """把页眉里的占位符替换成本文标题（pandoc 不处理页眉内容），并规范化 core.xml。"""
+    # 临时件必须落在**同一目录**：`os.replace` 跨文件系统会抛 EXDEV
+    fd, tmp_name = tempfile.mkstemp(dir=docx.parent, suffix=".docx")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(docx) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == "word/header1.xml" and TITLE_PLACEHOLDER.encode() in data:
+                    # 必须转义：标题含 `&`／`<` 会把 header1.xml 写成非良构 XML，Word 报「内容有问题」
+                    data = data.replace(TITLE_PLACEHOLDER.encode(), xml_escape(title).encode())
+                elif item.filename == "docProps/core.xml":
+                    data = _normalize_core(data, title)
+                elif item.filename == "word/document.xml":
+                    data = _autofit_tables(data.decode("utf-8")).encode("utf-8")
+                zout.writestr(_zipinfo(item.filename), data)
+        os.replace(tmp, docx)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+# ==== check：出口自检 ======================================================
+
+#: 文本规则走配置 `[docx].clean_rules`（report／replace 正则）＋ 下列 docx 特有检查。
+#: 对外稿里允许写明的 IP 走配置 `[docx].allowed_ips`（可选；空＝不豁免）。
+
+_DOCX_CHECKS: list[tuple[str, str, re.Pattern[str]]] = [
+    ("IP 地址", "对外稿不得写死环境地址", re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")),
+    ("外链", "对外稿不得出现站外链接",
+     re.compile(r"https?://|ftp://|mailto:|(?<![\w@])www\.[\w.-]+")),
+    # 清洗规则只覆盖 `docs/raw`／`.agents/`；对外稿里的**任何**仓内路径都算泄漏
+    ("内部路径", "对外稿不得引用仓库内部路径",
+     re.compile(r"/Users/[\w.-]+|~/[\w.-]+|(?<![\w/])(?:docs|tools|multi-tenant|"
+                r"function-platform|ext-repos|\.agents|\.tmp)/[\w./-]+")),
+]
+
+#: 超链接的 URL 只写在 rels 里，正文只有链接文字——不扫 rels 就是系统性漏报。
+_EXTERNAL_REL = re.compile(r'Target="((?:https?|ftp)://[^"]+|mailto:[^"]+)"')
+
+#: 合法 docx 的必需部件（普通 zip 改后缀挣不过门禁）。
+_REQUIRED_PARTS = ("[Content_Types].xml", "word/document.xml")
+
+
+def _rules() -> tuple[list[tuple[str, str, re.Pattern[str]]], str | None]:
+    """取清洗规则（配置 `[docx].clean_rules` 的 report／replace 正则）＋ docx 特有规则。
+
+    返回 `(规则, 错误)`。未配置规则集 ⇒ 只跑 docx 特有检查；
+    **已配置但缺失／损坏必须报错**——否则门禁退化成"空真"（内部编号与 AI 字样一条都不拦却打印通过）。
+    """
+    rules: list[tuple[str, str, re.Pattern[str]]] = []
+    clean_rules = _docx_cfg().get("clean_rules")
+    if clean_rules is None:
+        return list(_DOCX_CHECKS), None
+    try:
+        data = json.loads(Path(clean_rules).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return list(_DOCX_CHECKS), f"清洗规则集不可用（{clean_rules}）：{exc}"
+
+    common = data.get("common", {})
+    # replace 段也扫（仅报告，不自动改）：沟通简称同样不该出现在对外稿
+    for section in ("report", "replace"):
+        for r in common.get(section, []):
+            why = r.get("why", "规则")
+            if section == "replace":
+                why = f"沟通简称（{why}）"
+            try:
+                rules.append((why, why, re.compile(r["pattern"])))
+            except (re.error, KeyError) as exc:
+                return list(_DOCX_CHECKS), f"清洗规则集里的正则不可用（{why}）：{exc}"
+    return rules + _DOCX_CHECKS, None
+
+
+def _docx_text(docx: Path) -> str:
+    """正文 ＋ 页眉页脚 ＋ **批注／脚注**（Word 里加一条批注写内部编号，同样会外发）。"""
+    with zipfile.ZipFile(docx) as z:
+        parts = [z.read(n).decode("utf-8", "ignore")
+                 for n in z.namelist()
+                 if re.match(r"word/(document|header\d*|footer\d*|comments|footnotes|endnotes)\.xml$", n)]
+    text = re.sub(r"</w:p>", "\n", "\n".join(parts))
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
+
+
+def _bad_parts(docx: Path) -> list[str]:
+    """返回非良构的 XML／rels 部件名（全部 .xml 与 .rels，含 docProps、theme、rels）。"""
+    bad: list[str] = []
+    with zipfile.ZipFile(docx) as z:
+        for name in z.namelist():
+            if name.endswith((".xml", ".rels")):
+                try:
+                    ET.fromstring(z.read(name))
+                except ET.ParseError:
+                    bad.append(name)
+    return bad
+
+
+def _duplicate_style_ids(docx: Path) -> list[str]:
+    """styles.xml 中重复的 styleId（OOXML 不合法，Word 可能取错样式）。"""
+    try:
+        with zipfile.ZipFile(docx) as z:
+            if "word/styles.xml" not in z.namelist():
+                return []
+            sx = z.read("word/styles.xml").decode("utf-8", "ignore")
+    except (OSError, KeyError):
+        return []
+    seen: set[str] = set()
+    dups: set[str] = set()
+    for sid in re.findall(r'w:styleId="([^"]+)"', sx):
+        if sid in seen:
+            dups.add(sid)
+        seen.add(sid)
+    return sorted(dups)
+
+
+def _dx_check(docx: Path) -> list[dict[str, object]]:
+    if not docx.exists():
+        raise RuntimeError(f"文件不存在：{docx}")
+    if not zipfile.is_zipfile(docx):
+        raise RuntimeError(f"不是合法的 docx（zip 校验失败）：{docx}")
+
+    findings: list[dict[str, object]] = []
+    with zipfile.ZipFile(docx) as z:
+        names = set(z.namelist())
+        core_xml = z.read("docProps/core.xml").decode("utf-8", "ignore") if "docProps/core.xml" in names else ""
+    if re.search(r"<dcterms:(?:created|modified)\b", core_xml):
+        found_tags = sorted(set(re.findall(r"dcterms:(created|modified)\b", core_xml)))
+        findings.append({"check": "文档属性", "why": "交付文档不得包含创建/修改时间字段",
+                         "hits": [f"docProps/core.xml: {t}" for t in found_tags], "count": len(found_tags)})
+    missing = [n for n in _REQUIRED_PARTS if n not in names]
+    if missing:
+        findings.append({"check": "文件结构", "why": "不是合法的 docx（缺少必需部件）",
+                         "hits": missing, "count": len(missing)})
+    if bad := _bad_parts(docx):
+        findings.append({"check": "文件结构", "why": "XML 部件非良构，Word 会报“内容有问题”",
+                         "hits": bad, "count": len(bad)})
+    if dups := _duplicate_style_ids(docx):
+        findings.append({"check": "文件结构", "why": "styles.xml 存在重复 styleId，Word 可能取错样式",
+                         "hits": dups, "count": len(dups)})
+
+    rules, rules_error = _rules()
+    if rules_error:
+        findings.append({"check": "规则集", "why": "清洗规则集不可用，门禁不完整",
+                         "hits": [rules_error], "count": 1})
+
+    text = _docx_text(docx)
+    with zipfile.ZipFile(docx) as z:
+        rels = "\n".join(z.read(n).decode("utf-8", "ignore")
+                         for n in z.namelist() if n.endswith(".rels"))
+    targets = sorted(set(_EXTERNAL_REL.findall(rels)))
+
+    for name, why, pat in rules:
+        found = pat.findall(text)
+        if name == "IP 地址":
+            found = [m for m in found if m not in _docx_cfg()["allowed_ips"]]
+        if name == "外链" and targets:
+            found = found + targets
+        if found:
+            distinct = sorted(set(found))
+            findings.append({"check": name, "why": why, "hits": distinct[:10],
+                             "count": len(found), "distinct": len(distinct)})
+    return findings
+
+
+# ==== tree：交付目录树（结构真源 = 配置 [docx.tree]）=========================
+
+
+def _require_tree(cfg: dict) -> dict:
+    tree = cfg["tree"]
+    if not tree:
+        raise RuntimeError("未配置 [docx.tree]（交付目录树结构真源；见 .office-docs.toml 的 [docx] 段）")
+    return tree
+
+
+def build_tree(root: Path | None = None) -> dict[str, int]:
+    """幂等建立两棵树；**已有文件一律不覆盖**（真源填了内容之后再跑也安全）。
+
+    返回本次新建计数 `{"dirs": 新建目录数, "gitkeep": 新建 .gitkeep 数, "md": 新建空 md 数}`。
+    """
+    cfg = _docx_cfg()
+    root = Path(root) if root is not None else cfg["root"]
+    tree = _require_tree(cfg)
+    delivery_root, source_root, gitkeep = cfg["delivery_root"], cfg["source_root"], cfg["gitkeep"]
+    stats = {"dirs": 0, "gitkeep": 0, "md": 0}
+    for second, thirds in tree.items():
+        for third, docs in thirds.items():
+            for base in (delivery_root, source_root):
+                d = root / base / second / third
+                if not d.is_dir():
+                    d.mkdir(parents=True, exist_ok=True)
+                    stats["dirs"] += 1
+            keep = root / delivery_root / second / third / gitkeep
+            if not keep.exists():
+                keep.write_text("", encoding="utf-8")
+                stats["gitkeep"] += 1
+            for doc in docs:
+                md = root / source_root / second / third / f"{doc}.md"
+                if not md.exists():
+                    md.write_text(f"# {doc}\n", encoding="utf-8")
+                    stats["md"] += 1
+    return stats
+
+
+def check_tree(root: Path | None = None) -> list[dict[str, object]]:
+    """校验两棵目录树：规范目录／`.gitkeep`／空 md 占位齐全，且无规范之外的目录。"""
+    cfg = _docx_cfg()
+    root = Path(root) if root is not None else cfg["root"]
+    tree = _require_tree(cfg)
+    delivery_root, source_root, gitkeep = cfg["delivery_root"], cfg["source_root"], cfg["gitkeep"]
+    attach = cfg["attachment_dirs"]
+    buckets: dict[str, list[str]] = {
+        "目录缺失": [], "gitkeep 缺失": [], "空 md 缺失": [], "多余目录": [],
+    }
+    for second, thirds in tree.items():
+        for third, docs in thirds.items():
+            for base in (delivery_root, source_root):
+                if not (root / base / second / third).is_dir():
+                    buckets["目录缺失"].append(f"{base}/{second}/{third}")
+            keep = root / delivery_root / second / third / gitkeep
+            if not keep.exists():
+                buckets["gitkeep 缺失"].append(f"{delivery_root}/{second}/{third}/{gitkeep}")
+            for doc in docs:
+                md = root / source_root / second / third / f"{doc}.md"
+                if not md.is_file():
+                    buckets["空 md 缺失"].append(f"{source_root}/{second}/{third}/{doc}.md")
+    # 规范之外的目录（两棵树都查）：结构改动未回写 [docx.tree] 时暴露出来
+    for base in (delivery_root, source_root):
+        base_dir = root / base
+        if not base_dir.is_dir():
+            continue
+        for l2 in sorted(base_dir.iterdir()):
+            if not l2.is_dir():
+                continue
+            if l2.name not in tree:
+                buckets["多余目录"].append(f"{base}/{l2.name}")
+                continue
+            for l3 in sorted(l2.iterdir()):
+                if l3.is_dir() and l3.name not in tree[l2.name]:
+                    if base == delivery_root and (l2.name, l3.name) in attach:
+                        continue
+                    buckets["多余目录"].append(f"{base}/{l2.name}/{l3.name}")
+
+    why = {
+        "目录缺失": "交付目录树缺少规范目录",
+        "gitkeep 缺失": "正式目录空目录缺少 .gitkeep（git 不跟踪空目录）",
+        "空 md 缺失": "md 真源缺少待填文档占位",
+        "多余目录": "出现 [docx.tree] 规范之外的目录（结构改动须回写树定义）",
+    }
+    findings: list[dict[str, object]] = []
+    for name, hits in buckets.items():
+        if hits:
+            hits = sorted(hits)
+            findings.append({"check": name, "why": why[name], "hits": hits[:10], "count": len(hits)})
+    return findings
+
+
+# ==== build / verify：交付文档批量链 =========================================
+
+def _iter_delivery_docs(root: Path, cfg: dict | None = None):
+    """按结构真源 `[docx.tree]` 遍历：(二级, 三级, 文档名, md 真源路径, 正式 Word 路径)。"""
+    cfg = cfg or _docx_cfg()
+    tree = _require_tree(cfg)
+    delivery_root, source_root = cfg["delivery_root"], cfg["source_root"]
+    for second, thirds in tree.items():
+        for third, docs in thirds.items():
+            for doc in docs:
+                src = root / source_root / second / third / f"{doc}.md"
+                out = root / delivery_root / second / third / f"{doc}.docx"
+                yield second, third, doc, src, out
+
+
+def _only_match(second: str, third: str, doc: str, only: str) -> bool:
+    """`--only` 按相对 md 源的 二级／三级／文档名 前缀匹配（前缀须落在路径边界上）。"""
+    q = only.strip().strip("/").replace("\\", "/")
+    if q.endswith(".md"):
+        q = q[:-3]
+    rel = f"{second}/{third}/{doc}"
+    return rel == q or rel.startswith(q + "/")
+
+
+def _check_safe(path: Path) -> list[dict[str, object]]:
+    """调用 `_dx_check` 并把「文件不存在／非 zip」转成一条 findings（CLI 不吐 traceback）。"""
+    try:
+        return _dx_check(path)
+    except (RuntimeError, OSError) as exc:
+        msg = str(exc)
+        return [{"check": "文件结构", "why": msg, "hits": [msg], "count": 1}]
+
+
+def build_docs(root: Path, template: Path, only: str | None = None) -> dict[str, object]:
+    """按 `[docx.tree]` 批量渲染 md 真源 → 正式目录 Word，逐份执行出口自检。"""
+    cfg = _docx_cfg()
+    delivery_root, source_root = cfg["delivery_root"], cfg["source_root"]
+    if only is not None and not only.strip():
+        raise RuntimeError("--only 不能为空（给 二级／三级／文档名 前缀，或省略以全部生成）")
+    selected = [
+        (second, third, doc, src, out)
+        for second, third, doc, src, out in _iter_delivery_docs(root, cfg)
+        if only is None or _only_match(second, third, doc, only)
+    ]
+    if only is not None and not selected:
+        raise RuntimeError(f"--only 未匹配任何文档：{only}（相对 md 源的 二级／三级／文档名）")
+    built = 0
+    failures: list[dict[str, str]] = []
+    checked: list[dict[str, object]] = []
+    for second, third, doc, src, out in selected:
+        rel = f"{second}/{third}/{doc}"
+        if not src.is_file():
+            failures.append({"file": f"{source_root}/{rel}.md", "error": "md 真源不存在"})
+            continue
+        try:
+            _dx_render(src, out, template, None)
+        except (RuntimeError, OSError) as exc:
+            failures.append({"file": rel, "error": str(exc)})
+            continue
+        built += 1
+        fs = _check_safe(out)
+        if fs:
+            checked.append({"file": f"{delivery_root}/{rel}.docx", "findings": fs})
+    return {"total": len(selected), "built": built, "failures": failures, "findings": checked}
+
+
+def _same_docx(a: Path, b: Path) -> bool:
+    """两份 docx 内容是否一致（忽略 `docProps/core.xml` 的时间戳／元数据差异）。"""
+    try:
+        with zipfile.ZipFile(a) as za, zipfile.ZipFile(b) as zb:
+            na = {n for n in za.namelist() if n != "docProps/core.xml"}
+            nb = {n for n in zb.namelist() if n != "docProps/core.xml"}
+            if na != nb:
+                return False
+            return all(za.read(n) == zb.read(n) for n in na)
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def _finding_brief(f: dict[str, object]) -> str:
+    label = "" if f["check"] == f["why"] else f"[{f['check']}] "
+    return f"{label}{f['why']}（{f['count']} 处：{', '.join(map(str, f['hits'][:5]))}）"
+
+
+def verify_docs(root: Path, template: Path) -> list[dict[str, object]]:
+    """校验正式目录 Word 与 md 真源一致、无多余产物、全部通过出口自检。"""
+    cfg = _docx_cfg()
+    delivery_root, source_root = cfg["delivery_root"], cfg["source_root"]
+    buckets: dict[str, list[str]] = {
+        "真源缺失": [], "真源占位": [], "目录标记缺失": [], "产物缺失": [],
+        "产物过期": [], "多余产物": [], "出口自检": [],
+    }
+    expected: set[Path] = set()
+    with tempfile.TemporaryDirectory() as td:
+        for second, third, doc, src, out in _iter_delivery_docs(root, cfg):
+            rel = f"{second}/{third}/{doc}"
+            expected.add(out.resolve())
+            if not src.is_file():
+                buckets["真源缺失"].append(f"{source_root}/{rel}.md")
+                continue
+            md = src.read_text(encoding="utf-8")
+            lines = [ln.strip() for ln in md.splitlines() if ln.strip()]
+            if not lines or lines == [f"# {doc}"]:
+                buckets["真源占位"].append(f"{source_root}/{rel}.md")
+                continue
+            if TOC_MARKER not in md:
+                buckets["目录标记缺失"].append(f"{source_root}/{rel}.md")
+            if not out.is_file():
+                buckets["产物缺失"].append(f"{delivery_root}/{rel}.docx")
+                continue
+            tmp = Path(td) / f"{len(expected)}.docx"
+            _dx_render(src, tmp, template, None)
+            if not _same_docx(out, tmp):
+                buckets["产物过期"].append(f"{delivery_root}/{rel}.docx")
+            if fs := _check_safe(out):
+                detail = "；".join(_finding_brief(f) for f in fs)
+                buckets["出口自检"].append(f"{delivery_root}/{rel}.docx：{detail}")
+
+    base = root / delivery_root
+    if base.is_dir():
+        for p in sorted(base.rglob("*.docx")):
+            if p.name.startswith("~$"):
+                continue
+            if p.resolve() not in expected:
+                buckets["多余产物"].append(str(p.relative_to(root)))
+
+    why = {
+        "真源缺失": "md 真源缺失（先补真源并跑 `office-docs docx tree build`）",
+        "真源占位": "md 真源仍是占位（一行 H1），未填充内容",
+        "目录标记缺失": "md 真源缺少 `<!-- TOC -->`，生成的 Word 将没有目录",
+        "产物缺失": "正式目录缺少对应 Word（先跑 `office-docs docx build`）",
+        "产物过期": "Word 与当前 md 真源不一致（先跑 `office-docs docx build`）",
+        "多余产物": "正式目录存在结构真源之外的 docx（删除或回写结构真源）",
+        "出口自检": "Word 未通过出口检查（内部编号／AI 字样／外链／IP／内部路径等）",
+    }
+    findings: list[dict[str, object]] = []
+    for name, hits in buckets.items():
+        if hits:
+            hits = sorted(hits)
+            findings.append({"check": name, "why": why[name], "hits": hits[:10], "count": len(hits)})
+    return findings
+
+
+# ==== figure：mermaid 源 → PNG 插图（`MT-303`）============================
+
+def _mmdc() -> str:
+    exe = shutil.which("mmdc")
+    if not exe:
+        raise RuntimeError("找不到 mmdc：先 `npm install -g @mermaid-js/mermaid-cli`")
+    return exe
+
+
+def _playwright_shell() -> str | None:
+    """本机 Playwright 的 chrome-headless-shell（mmdc 自带 puppeteer 缓存缺失时兜底）。"""
+    if os.environ.get("PUPPETEER_EXECUTABLE_PATH"):
+        return None
+    patterns = [
+        Path.home() / "Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-mac-*/chrome-headless-shell",
+        Path.home() / ".cache/ms-playwright/chromium_headless_shell-*/chrome-linux*/chrome-headless-shell",
+        Path.home() / "Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+    ]
+    for pat in patterns:
+        hits = sorted(glob.glob(str(pat)))
+        if hits:
+            return hits[-1]
+    return None
+
+
+def render_figure(src: Path, out: Path, *, width: int = 1600, scale: float = 2,
+                  theme: str | None = None, config: Path | None = None) -> Path:
+    """mermaid `.mmd` → PNG（白底；写临时件后原子替换）。"""
+    if not src.is_file():
+        raise RuntimeError(f"mermaid 源不存在：{src}")
+    if config is not None and not config.is_file():
+        raise RuntimeError(f"mermaid 配置不存在：{config}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=out.parent, suffix=".png")
+    os.close(fd)
+    tmp_out = Path(tmp_name)
+    try:
+        args = [_mmdc(), "-i", str(src), "-o", str(tmp_out), "-b", "white",
+                "-w", str(width), "-s", str(scale), "-q"]
+        if theme:
+            args += ["-t", theme]
+        if config is not None:
+            args += ["-c", str(config)]
+        with tempfile.TemporaryDirectory() as td:
+            shell = _playwright_shell()
+            if shell:
+                pptr = Path(td) / "puppeteer.json"
+                pptr.write_text(json.dumps({"executablePath": shell,
+                                            "args": ["--no-sandbox", "--disable-gpu"]}),
+                                encoding="utf-8")
+                args += ["-p", str(pptr)]
+            proc = subprocess.run(args, capture_output=True, text=True)
+        if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            raise RuntimeError(f"mermaid 渲染失败：{detail[-1] if detail else proc.returncode}")
+        os.replace(tmp_out, out)
+    finally:
+        if tmp_out.exists():
+            tmp_out.unlink()
+    return out
+
+
+# ==== 入口 ================================================================
+
+DOCX_USAGE = """用法：
+  office-docs [--root DIR] docx init   [--out <文件>]                     生成/重建接口文档模板 docx
+  office-docs [--root DIR] docx render <src.md> --out <X.docx> [--template T] [--title S]
+        md → docx：自动生成静态目录（`<!-- TOC -->` 处，TOC1～TOC3 段样式）并注入页眉标题（缺省取首个 H1）
+        插图：`![图 1 说明](images/xxx.png){width=12cm}`（仅相对 md 所在目录内本地文件；缺失／外链／绝对路径直接报错）
+  office-docs [--root DIR] docx check  <X.docx | 目录>...                 出口自检（内部编号／AI 字样／外链／IP／内部路径）
+  office-docs [--root DIR] docx check  --all                              检查交付目录（[docx] delivery_root）下全部 Word
+  office-docs [--root DIR] docx build  [--root <目录>] [--only <子路径>] [--template T]
+        按结构真源 [docx.tree] 批量渲染 md 真源 → 正式目录 Word，并逐份出口自检（任一失败即非 0）
+  office-docs [--root DIR] docx verify [--root <目录>] [--template T]     校验正式目录 Word 与 md 真源一致（缺／过期／占位／多余／出口自检）
+  office-docs [--root DIR] docx tree build [--root <目录>]                幂等建立交付目录树与 md 真源影子目录（已有不覆盖）
+  office-docs [--root DIR] docx tree check [--root <目录>]                校验两棵树目录镜像／.gitkeep／空 md 占位（缺/多即非 0）
+  office-docs [--root DIR] docx figure <src.mmd> --out <X.png> [--width N] [--scale S] [--config <json>]
+        mermaid 源 → PNG 插图（`mmdc`；兼容本机 Playwright Chromium 缓存；缺源码／缺工具即非 0）
+
+配置（项目根 `.office-docs.toml` 的 `[docx]` 段；模板见 ../TEMPLATE.md）：
+  template / skeleton / clean_rules / allowed_ips
+  delivery_root / source_root / [docx.tree] / attachment_dirs / gitkeep
+缺省：template `.office-docs/docx-template.docx`；delivery_root `docs/delivery-docx`；source_root `docs/delivery-docx-md`
+依赖：pandoc（本机 CLI，render／init／build／verify）；mmdc（figure）。不需要 python-docx。"""
+
+
+def _dx_opt(rest: list[str], name: str, default: str | None = None) -> str | None:
+    """取选项值。**缺值**（`--out --template x`）返回 default，不把下一个 flag 当值。"""
+    if name in rest:
+        i = rest.index(name)
+        if i + 1 < len(rest) and not rest[i + 1].startswith("--"):
+            return rest[i + 1]
+    for a in rest:
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return default
+
+
+def _positionals(rest: list[str], valued: tuple[str, ...]) -> list[str]:
+    """取位置参数（跳过 `--opt val` 与 `--opt=val` 两种写法的选项值）。"""
+    out: list[str] = []
+    skip = False
+    for a in rest:
+        if skip:
+            skip = False
+            continue
+        if a in valued:
+            skip = True
+            continue
+        if a.startswith("--"):
+            continue
+        out.append(a)
+    return out
+
+
+def _missing_opt_value(rest: list[str], names: tuple[str, ...]) -> str | None:
+    """检查 `--opt` 后缺值（末尾或紧跟另一选项）的写法——缺值不静默回落默认值。"""
+    for name in names:
+        if name in rest:
+            i = rest.index(name)
+            if i + 1 >= len(rest) or rest[i + 1].startswith("--"):
+                return f"选项缺值：{name}"
+    return None
+
+
+def docx_main(args: list[str], ctx: Context) -> int:
+    # `--help` 只打印帮助，**任何位置**都不得触发真操作
+    if not args or any(a in ("-h", "--help") for a in args):
+        print(DOCX_USAGE)
+        return 0
+
+    cs = _docx_cfg()
+    cmd, rest = args[0], args[1:]
+    valued = {
+        "init": ("--out",),
+        "render": ("--out", "--template", "--title"),
+        "build": ("--root", "--only", "--template"),
+        "verify": ("--root", "--template"),
+        "check": ("--root",),
+        "figure": ("--out", "--width", "--scale", "--theme", "--config"),
+    }
+    if cmd in valued and (err := _missing_opt_value(rest, valued[cmd])):
+        print(err, file=sys.stderr)
+        return 2
+
+    if cmd == "init":
+        out = Path(_dx_opt(rest, "--out") or cs["template"])
+        try:
+            build_template(out)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            print(f"模板生成失败：{exc}", file=sys.stderr)
+            return 2
+        print(f"模板已生成：{out}")
+        if cs.get("skeleton"):
+            print(f"骨架样例：{cs['skeleton']}（随项目维护，`init` 不改它）")
+        return 0
+
+    if cmd == "render":
+        out = _dx_opt(rest, "--out")
+        if not out:
+            print("缺 --out：office-docs docx render <src.md> --out <X.docx>", file=sys.stderr)
+            return 2
+        pos = _positionals(rest, ("--out", "--template", "--title"))
+        if not pos:
+            print("缺源文件：office-docs docx render <src.md> --out <X.docx>", file=sys.stderr)
+            return 2
+        if len(pos) > 1:
+            print(f"只能渲染一个源文件，多余参数：{', '.join(pos[1:])}", file=sys.stderr)
+            return 2
+        template = Path(_dx_opt(rest, "--template") or cs["template"])
+        if not template.exists():
+            print(f"模板不存在：{template}（先跑 `office-docs docx init`）", file=sys.stderr)
+            return 2
+        try:
+            _dx_render(Path(pos[0]), Path(out), template, _dx_opt(rest, "--title"))
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            print(f"渲染失败：{exc}", file=sys.stderr)
+            return 2
+        print(f"已生成：{out}")
+        return 0
+
+    if cmd == "build":
+        root = Path(_dx_opt(rest, "--root") or CFG["root"])
+        only = _dx_opt(rest, "--only")
+        if only is not None and not only.strip():
+            print("--only 不能为空（给 二级／三级／文档名 前缀，或省略以全部生成）", file=sys.stderr)
+            return 2
+        template = Path(_dx_opt(rest, "--template") or cs["template"])
+        if not template.exists():
+            print(f"模板不存在：{template}（先跑 `office-docs docx init`）", file=sys.stderr)
+            return 2
+        try:
+            result = build_docs(root, template, only)
+        except (RuntimeError, OSError) as exc:
+            print(f"生成失败：{exc}", file=sys.stderr)
+            return 2
+        total, built = result["total"], result["built"]
+        failures, bad = result["failures"], result["findings"]
+        if getattr(ctx, "json", False):
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            for item in failures:
+                print(f"生成失败：{item['file']}：{item['error']}", file=sys.stderr)
+            for item in bad:
+                print(f"[{item['file']}]")
+                for f in item["findings"]:
+                    label = "" if f["check"] == f["why"] else f"[{f['check']}] "
+                    print(f"  {label}{f['why']}")
+                    print(f"      命中 {f['count']} 处（{f.get('distinct', len(f['hits']))} 个不同串）："
+                          f"{', '.join(map(str, f['hits']))}")
+            if not failures and not bad:
+                print(f"已生成 Word {built}／{total} 份，出口自检通过（{root / cs['delivery_root']}）")
+            else:
+                print(f"已生成 Word {built}／{total} 份；失败 {len(failures)} 份，"
+                      f"出口自检未通过 {len(bad)} 份")
+        return 0 if built == total and not failures and not bad else 1
+
+    if cmd == "verify":
+        root = Path(_dx_opt(rest, "--root") or CFG["root"])
+        template = Path(_dx_opt(rest, "--template") or cs["template"])
+        if not template.exists():
+            print(f"模板不存在：{template}（先跑 `office-docs docx init`）", file=sys.stderr)
+            return 2
+        try:
+            findings = verify_docs(root, template)
+        except (RuntimeError, OSError) as exc:
+            print(f"校验失败：{exc}", file=sys.stderr)
+            return 2
+        if getattr(ctx, "json", False):
+            print(json.dumps(findings, ensure_ascii=False, indent=2))
+        elif not findings:
+            print(f"通过：交付目录 Word 与 md 真源一致，出口自检通过（{root}）")
+        else:
+            for f in findings:
+                print(f"[{f['check']}] {f['why']}")
+                print(f"    命中 {f['count']} 处：{', '.join(map(str, f['hits']))}")
+        return 0 if not findings else 1
+
+    if cmd == "check":
+        json_mode = bool(getattr(ctx, "json", False))
+        all_flag = "--all" in rest
+        root = Path(_dx_opt(rest, "--root") or CFG["root"])
+        pos = _positionals(rest, ("--root",))
+        if all_flag and pos:
+            print("`--all` 与位置路径不能同时使用", file=sys.stderr)
+            return 2
+        files: list[Path] = []
+        if all_flag:
+            base = root / cs["delivery_root"]
+            if not base.is_dir():
+                print(f"正式目录不存在：{base}（先跑 `office-docs docx tree build`）", file=sys.stderr)
+                return 2
+            files = sorted(p for p in base.rglob("*.docx") if not p.name.startswith("~$"))
+        else:
+            if not pos:
+                print("缺目标：office-docs docx check <X.docx | 目录>... 或 --all", file=sys.stderr)
+                return 2
+            for raw in pos:
+                p = Path(raw)
+                if p.is_dir():
+                    files.extend(sorted(q for q in p.rglob("*.docx")
+                                        if not q.name.startswith("~$")))
+                elif p.exists():
+                    files.append(p)
+                else:
+                    print(f"文件不存在：{p}", file=sys.stderr)
+                    return 2
+        files = list(dict.fromkeys(files))
+        if not files:
+            print("没有可检查的 docx（目录为空）", file=sys.stderr)
+            return 2
+        results = [(p, _check_safe(p)) for p in files]
+        bad = [(p, fs) for p, fs in results if fs]
+        if json_mode:
+            if len(results) == 1:
+                print(json.dumps(results[0][1], ensure_ascii=False, indent=2))
+            else:
+                print(json.dumps([{"file": str(p), "findings": fs} for p, fs in results],
+                                 ensure_ascii=False, indent=2))
+        elif len(results) == 1:
+            p, findings = results[0]
+            if not findings:
+                print(f"通过：{p} 未命中出口禁用项")
+            else:
+                for f in findings:
+                    label = "" if f["check"] == f["why"] else f"[{f['check']}] "
+                    print(f"{label}{f['why']}")
+                    print(f"    命中 {f['count']} 处（{f.get('distinct', len(f['hits']))} 个不同串）："
+                          f"{', '.join(map(str, f['hits']))}")
+        else:
+            for p, findings in bad:
+                print(f"[{p}]")
+                for f in findings:
+                    label = "" if f["check"] == f["why"] else f"[{f['check']}] "
+                    print(f"  {label}{f['why']}")
+                    print(f"      命中 {f['count']} 处（{f.get('distinct', len(f['hits']))} 个不同串）："
+                          f"{', '.join(map(str, f['hits']))}")
+            if not bad:
+                print(f"通过：{len(results)} 份 docx 未命中出口禁用项")
+            else:
+                print(f"未通过：{len(bad)}／{len(results)} 份 docx 命中出口禁用项")
+        return 0 if not bad else 1
+
+    if cmd == "figure":
+        out = _dx_opt(rest, "--out")
+        if not out:
+            print("缺 --out：office-docs docx figure <src.mmd> --out <X.png>", file=sys.stderr)
+            return 2
+        pos = _positionals(rest, ("--out", "--width", "--scale", "--theme", "--config"))
+        if not pos:
+            print("缺 mermaid 源：office-docs docx figure <src.mmd> --out <X.png>", file=sys.stderr)
+            return 2
+        if len(pos) > 1:
+            print(f"只能渲染一个源文件，多余参数：{', '.join(pos[1:])}", file=sys.stderr)
+            return 2
+        try:
+            width = int(_dx_opt(rest, "--width") or "1600")
+            scale = float(_dx_opt(rest, "--scale") or "2")
+        except ValueError:
+            print("--width／--scale 须为数字", file=sys.stderr)
+            return 2
+        cfg = _dx_opt(rest, "--config")
+        try:
+            render_figure(Path(pos[0]), Path(out), width=width, scale=scale,
+                          theme=_dx_opt(rest, "--theme"),
+                          config=Path(cfg) if cfg else None)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            print(f"插图生成失败：{exc}", file=sys.stderr)
+            return 2
+        print(f"已生成：{out}")
+        return 0
+
+    if cmd == "tree":
+        if not rest:
+            print("缺子命令：office-docs docx tree build|check [--root <目录>]", file=sys.stderr)
+            return 2
+        sub, trest = rest[0], rest[1:]
+        if err := _missing_opt_value(trest, ("--root",)):
+            print(err, file=sys.stderr)
+            return 2
+        root = Path(_dx_opt(trest, "--root") or CFG["root"])
+        if sub == "build":
+            try:
+                stats = build_tree(root)
+            except (RuntimeError, OSError) as exc:
+                print(f"建树失败：{exc}", file=sys.stderr)
+                return 2
+            print(f"目录树已就绪：{root / cs['delivery_root']}、{root / cs['source_root']}"
+                  f"（新建目录 {stats['dirs']}／.gitkeep {stats['gitkeep']}／空 md {stats['md']}，已有不覆盖）")
+            return 0
+        if sub == "check":
+            try:
+                findings = check_tree(root)
+            except (RuntimeError, OSError) as exc:
+                print(f"校验失败：{exc}", file=sys.stderr)
+                return 2
+            if getattr(ctx, "json", False):
+                print(json.dumps(findings, ensure_ascii=False, indent=2))
+            elif not findings:
+                print(f"通过：交付目录树与 md 真源镜像完整（{root}）")
+            else:
+                for f in findings:
+                    print(f"[{f['check']}] {f['why']}")
+                    print(f"    命中 {f['count']} 处：{', '.join(map(str, f['hits']))}")
+            return 0 if not findings else 1
+        print(f"未知子命令 {sub!r}\n{DOCX_USAGE}", file=sys.stderr)
+        return 2
+
+    print(f"未知命令 {cmd!r}\n{DOCX_USAGE}", file=sys.stderr)
+    return 2
+
+
+
 def dispatch(args: list[str], ctx: Context) -> int:
     if not args or args[0] in ("-h", "--help"):
         print(USAGE)
@@ -3488,6 +4984,8 @@ def dispatch(args: list[str], ctx: Context) -> int:
         return pptx_main(args[1:], ctx)
     if args[0] == "xlsx":
         return xlsx_main(args[1:], ctx)
+    if args[0] == "docx":
+        return docx_main(args[1:], ctx)
     print(f"未知子域 {args[0]!r}\n\n{USAGE}")
     return 2
 
