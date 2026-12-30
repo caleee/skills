@@ -26,6 +26,10 @@ allowed = []
 paths = ["commit-message.md", "commit-message/**"]
 allowed = []
 
+[modules.ext-repo-guard]
+paths = ["ext-repo-guard.md", "ext-repo-guard/**"]
+allowed = []
+
 [modules.github-repo-search]
 paths = ["github-repo-search.md", "github-repo-search/**"]
 allowed = []

@@ -1,0 +1,908 @@
+#!/usr/bin/env python3
+"""ext-repo-guard — 外部只读参考仓治理 CLI（锁定/解锁/钉分支/更新/清理/复制可写副本）。
+
+判据见 ../SKILL.md；项目取值见项目根 `.ext-repo-guard.toml`（模板见 ../TEMPLATE.md）。
+
+外部仓是**只读参考**（被调研仓，无提交权限）。本 CLI 把配置指定的外部仓目录树
+（工作区＋`.git`，含素材目录）置于文件系统只读，并钉在生产分支：
+
+- 读／`git status`／`git log` 正常；写入、`checkout`、`commit`、`fetch` 一律失败；
+- 解锁只走 `ext-repo-guard unlock`，锁前落盘**例外模式清单**（如 `.git/objects/pack/*`
+  的 444），解锁按清单精确还原；
+- 更新走 `ext-repo-guard update --apply`（解锁 → fetch → reset → clean → 重锁）。
+
+实现细节：只改**写位**（`a-w`），不动读／执行位；`os.walk` 不跟随符号链接。
+stdlib-only；`--root` 定位项目根（`--root` → `EXT_REPO_GUARD_ROOT` → 向上找
+`.ext-repo-guard.toml` → `.git`）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+CONFIG_NAME = ".ext-repo-guard.toml"
+STATE_DIR = ".ext-repo-guard"
+
+USAGE = """用法：ext-repo-guard [--root DIR] [--json] <命令> [参数]
+
+命令:
+  status                 各仓锁定状态／当前分支／脏文件数／与 origin 生产分支的领先落后
+  pin [仓…] [--apply]    舍弃工作区改动、fetch 后切到配置的生产分支，随后整棵树上锁
+  update [仓…] [--apply] 解锁 → fetch → reset 到 origin/<生产分支> → clean → 重锁
+  prune [仓…] [--apply]  删除除生产分支外的本地分支与 origin 远程跟踪分支
+  lock [--dry-run]       对外部仓目录整棵树去写权限（含 .git）
+  unlock [--dry-run]     按落盘的例外模式清单精确恢复写权限
+  copy <仓> [目标目录]   把一个外部仓复制为可写副本（默认 .ext-repo-guard/work/<仓>）
+
+选项:
+  --root DIR   项目根（缺省依次取 EXT_REPO_GUARD_ROOT → 向上找配置 → 向上找 .git）
+  --json       机器可读输出
+  --apply      真正执行（pin／update／prune；缺省只预演）
+  --dry-run    只打印将执行的动作，不改状态
+  --no-fetch   pin／update 跳过网络 fetch，沿用本地 origin ref
+
+取值: 项目根 `.ext-repo-guard.toml`（[root] dir、[defaults] branch 缺省 prd、[repo."<相对路径>"] branch 覆写）
+状态: 锁清单 `<项目根中 STATE_DIR>/modes.json`、可写副本 `<项目根>/<STATE_DIR>/work/`
+"""
+
+
+class _Ctx:
+    """最小执行上下文：json（机器可读输出）＋ dry_run。"""
+
+    def __init__(self, json_mode: bool = False, dry_run: bool = False):
+        self.json = json_mode
+        self.dry_run = dry_run
+
+
+class _Error(RuntimeError):
+    """运行期错误（CLI 统一捕获打印）。"""
+
+
+def _dump_json(obj: Any) -> None:
+    json.dump(obj, sys.stdout, ensure_ascii=False, indent=2)
+    sys.stdout.write("\n")
+
+
+def _disp_width(text: str) -> int:
+    return sum(2 if ord(ch) > 0x2E80 else 1 for ch in text)
+
+
+def _render_table(headers: Sequence[str], rows: Iterable[Sequence[Any]]) -> str:
+    body = [[str(c) for c in row] for row in rows]
+    if not body:
+        return "（无）"
+    grid = [list(headers)] + body
+    widths = [max(_disp_width(row[i]) for row in grid) for i in range(len(headers))]
+    lines: list[str] = []
+    for idx, row in enumerate(grid):
+        cells = [c + " " * (widths[i] - _disp_width(c)) for i, c in enumerate(row)]
+        lines.append("  ".join(cells).rstrip())
+        if idx == 0:
+            lines.append("  ".join("-" * w for w in widths))
+    return "\n".join(lines)
+
+
+def _parse(args: Sequence[str], bools: Iterable[str] = ("dry-run",)
+           ) -> tuple[list[str], dict[str, Any]]:
+    """拆成 (位置参数, 选项字典)。位置参数在前，选项 `--key value` / `--key=value` 在后。"""
+    bools = set(bools)
+    pos: list[str] = []
+    opts: dict[str, Any] = {}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg.startswith("--"):
+            name = arg[2:]
+            if "=" in name:
+                key, value = name.split("=", 1)
+                opts[key] = value
+                i += 1
+            elif name in bools:
+                opts[name] = True
+                i += 1
+            elif i + 1 < len(args) and not args[i + 1].startswith("--"):
+                opts[name] = args[i + 1]
+                i += 2
+            else:
+                opts[name] = True
+                i += 1
+        else:
+            pos.append(arg)
+            i += 1
+    return pos, opts
+
+
+def _unknown(cmd: str, usage: str) -> int:
+    print(f"未知命令 {cmd!r}\n{usage}", file=sys.stderr)
+    return 2
+
+
+def _ok(ctx: _Ctx, message: str, *, data: Any = None) -> int:
+    if ctx.json:
+        _dump_json(data if data is not None else {"ok": True, "message": message})
+    else:
+        print(message)
+    return 0
+
+
+def resolve_root(arg: str | None = None) -> Path:
+    """项目根：--root → EXT_REPO_GUARD_ROOT → 向上找配置 → 向上找 .git → cwd。"""
+    if arg:
+        return Path(arg).expanduser().resolve()
+    env = os.environ.get("EXT_REPO_GUARD_ROOT")
+    if env:
+        return Path(env).expanduser().resolve()
+    here = Path.cwd().resolve()
+    for d in (here, *here.parents):
+        if (d / CONFIG_NAME).is_file():
+            return d
+    for d in (here, *here.parents):
+        if (d / ".git").exists():
+            return d
+    return here
+
+
+def _manifest_for(base: Path) -> Path:
+    return base / STATE_DIR / "modes.json"
+
+
+def _copy_root(base: Path) -> Path:
+    return base / STATE_DIR / "work"
+
+
+def _cfg_manifest(cfg: dict[str, Any]) -> Path:
+    return Path(cfg.get("manifest") or _manifest_for(Path(cfg["root"]).parent))
+
+
+def _cfg_copy_root(cfg: dict[str, Any]) -> Path:
+    return Path(cfg.get("copy_root") or _copy_root(Path(cfg["root"]).parent))
+
+
+def _rel_path(path: Path) -> str:
+    """仓内路径显示为相对路径（仓外／临时目录回退绝对路径，不为打印而报错）。"""
+    for base in (Path.cwd().resolve(), resolve_root()):
+        try:
+            return str(Path(path).resolve().relative_to(base))
+        except ValueError:
+            continue
+    return str(path)
+
+
+#: git 调用超时（秒）：fetch 走网络，其余本地操作给足余量。
+_GIT_TIMEOUT = 120
+_FETCH_TIMEOUT = 90
+
+#: 每个子命令允许的选项（未知选项直接报错，避免被 `_parse` 静默吞值）。
+_OPTS: dict[str, set[str]] = {
+    "status": set(),
+    "pin": {"apply", "dry-run", "no-fetch"},
+    "update": {"apply", "dry-run", "no-fetch"},
+    "prune": {"apply", "dry-run"},
+    "lock": {"dry-run"},
+    "unlock": {"dry-run"},
+    "copy": {"dry-run"},
+}
+
+
+# --------------------------------------------------------------------------- 配置
+
+
+def load_config(path: Path | None = None, base: Path | None = None) -> dict[str, Any]:
+    """读 `.ext-repo-guard.toml` 并发现外部仓。
+
+    `[defaults] branch` 为缺省生产分支；`[repo."<相对路径>"] branch` 按仓覆写。
+    仓由「目录下含 `.git`」自动发现，无需逐仓登记——新增外部仓默认受同一套治理。
+    """
+    base_dir = Path(base) if base is not None else resolve_root()
+    cfg_path = Path(path) if path is not None else base_dir / CONFIG_NAME
+    with cfg_path.open("rb") as fh:
+        data = tomllib.load(fh)
+    root_cfg = data.get("root") or {}
+    root_rel = root_cfg.get("dir", "ext-repos")
+    assets = list(root_cfg.get("assets") or [])
+    default_branch = (data.get("defaults") or {}).get("branch", "prd")
+    overrides = data.get("repo") or {}
+    root = base_dir / root_rel
+    repos: list[dict[str, Any]] = []
+    for repo in _discover(root):
+        rel = repo.relative_to(base_dir).as_posix()
+        branch = (overrides.get(rel) or {}).get("branch", default_branch)
+        repos.append({"path": repo, "rel": rel, "branch": branch})
+    return {
+        "base": base_dir,
+        "root": root,
+        "root_rel": root_rel,
+        "assets": assets,
+        "default_branch": default_branch,
+        "repos": repos,
+        "manifest": _manifest_for(base_dir),
+        "copy_root": _copy_root(base_dir),
+    }
+
+
+def _walk_error(exc: OSError) -> None:
+    print(f"警告：无法读取 {exc.filename}", file=sys.stderr)
+
+
+def _discover(root: Path) -> list[Path]:
+    """发现 root 下含 `.git`（目录或文件）的仓，按路径排序；不深入 `.git`。"""
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
+        has_git = ".git" in dirnames or ".git" in filenames
+        if has_git:
+            found.append(Path(dirpath))
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+        else:
+            dirnames.sort()
+    return sorted(found)
+
+
+def _select(repos: Sequence[dict[str, Any]], names: Iterable[str]) -> list[dict[str, Any]]:
+    """按相对路径／目录名／`pm/<仓>` 选仓；未给出则全选。
+
+    名字命中多个仓时报错（要求写更精确的相对路径），避免误操作多个仓。
+    """
+    names = list(names)
+    if not names:
+        return list(repos)
+    out: list[dict[str, Any]] = []
+    for name in names:
+        hits = [r for r in repos
+                if name in (r["rel"], r["path"].name,
+                            r["rel"].removeprefix("ext-repos/"))]
+        if not hits:
+            raise RuntimeError(f"未找到外部仓 {name!r}（可用 ext-repo-guard status 查看）")
+        if len(hits) > 1:
+            raise RuntimeError(
+                f"名称 {name!r} 命中多个仓，请改用相对路径："
+                + "、".join(h["rel"] for h in hits))
+        if hits[0] not in out:
+            out.append(hits[0])
+    return out
+
+
+# --------------------------------------------------------------------------- git
+
+
+def _git(repo: Path, *args: str, timeout: int = _GIT_TIMEOUT,
+         check: bool = True) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                          text=True, env=env, timeout=timeout,
+                          stdin=subprocess.DEVNULL)
+    if check and proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip().splitlines()
+        raise RuntimeError(detail[0][:240] if detail else f"git {args[0]} 失败")
+    return proc
+
+
+def _branch(repo: Path) -> str:
+    proc = _git(repo, "rev-parse", "--abbrev-ref", "HEAD", check=False)
+    return proc.stdout.strip() or "?"
+
+
+def _dirty_count(repo: Path) -> int:
+    proc = _git(repo, "status", "--porcelain", check=False)
+    return len([ln for ln in proc.stdout.splitlines() if ln.strip()])
+
+
+def _ahead_behind(repo: Path, branch: str) -> tuple[int | None, int | None]:
+    if _git(repo, "rev-parse", "--verify", "-q", f"origin/{branch}",
+            check=False).returncode != 0:
+        return None, None
+    try:
+        behind = int(_git(repo, "rev-list", "--count", f"HEAD..origin/{branch}").stdout)
+        ahead = int(_git(repo, "rev-list", "--count", f"origin/{branch}..HEAD").stdout)
+    except (RuntimeError, ValueError):
+        return None, None
+    return behind, ahead
+
+
+# --------------------------------------------------------------------------- 锁
+
+
+def _is_locked(path: Path) -> bool:
+    """路径存在且当前用户不可写 = 已锁定。路径不存在不算锁定。"""
+    return path.exists() and not os.access(path, os.W_OK)
+
+
+def _exceptions(root: Path) -> dict[str, int]:
+    """锁前记录「非默认」模式：组/其他可写，或用户不可写。
+
+    其余路径默认是「用户可写、组/其他不可写」，锁＝去写位、解锁＝加回用户写位，
+    变换严格可逆；例外（如 pack 文件的 444）按清单原样还原。
+    """
+    exc: dict[str, int] = {}
+
+    def note(path: Path, rel: str) -> None:
+        if path.is_symlink():
+            return
+        mode = os.stat(path).st_mode & 0o7777
+        if (mode & 0o022) or not (mode & 0o200):
+            exc[rel] = mode
+
+    note(root, ".")
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
+        for name in (*dirnames, *filenames):
+            path = Path(dirpath) / name
+            note(path, path.relative_to(root).as_posix())
+    return exc
+
+
+def _write_manifest(manifest: Path, payload: dict[str, Any]) -> None:
+    """原子写清单（temp + replace），避免中断留下半截 JSON。"""
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = manifest.with_name(manifest.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1),
+                   encoding="utf-8")
+    os.replace(tmp, manifest)
+
+
+def _read_exceptions(manifest: Path) -> dict[str, int] | None:
+    if not manifest.exists():
+        return None
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, ValueError):
+        return None
+    exc = data.get("exceptions") if isinstance(data, dict) else None
+    return exc if isinstance(exc, dict) else None
+
+
+def lock_tree(root: Path, manifest: Path | None = None) -> tuple[int, int]:
+    """整棵树去写位并落盘例外清单；返回 (改动数, 例外数)。已锁定则原样返回。"""
+    if manifest is None:
+        manifest = _manifest_for(root.parent)
+    if not root.exists():
+        raise RuntimeError(f"{root} 不存在")
+    # 根已锁且无清单：没有可还原的历史，写回退清单即可；
+    # 但**不能**直接返回——子集解锁后根仍是锁的，子目录需要重新上锁。
+    if _is_locked(root) and not manifest.exists():
+        _write_manifest(manifest, {
+            "root": str(root), "locked_at": _now(), "exceptions": {},
+            "note": "锁定前无模式清单，解锁将回退为用户写位"})
+
+    # 清单先落盘再 chmod：中途失败时仍可用它精确还原。
+    # 若清单已存在（上一次 lock 中断或子集解锁），沿用其例外，避免把已锁文件记成例外。
+    exc = _read_exceptions(manifest)
+    if exc is None:
+        exc = _exceptions(root)
+        _write_manifest(manifest, {"root": str(root), "locked_at": _now(),
+                                   "exceptions": exc})
+
+    changed = 0
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
+        for name in (*dirnames, *filenames):
+            path = Path(dirpath) / name
+            if path.is_symlink():
+                continue
+            mode = os.stat(path).st_mode & 0o7777
+            target = mode & ~0o222
+            if target != mode:
+                os.chmod(path, target)
+                changed += 1
+    mode = os.stat(root).st_mode & 0o7777
+    target = mode & ~0o222
+    if target != mode:
+        os.chmod(root, target)
+        changed += 1
+    return changed, len(exc)
+
+
+def unlock_tree(root: Path, manifest: Path | None = None,
+                targets: Sequence[Path] | None = None) -> int:
+    """恢复写位；返回改动数。
+
+    `targets` 为空＝整棵树（并按清单精确还原）；给出仓路径时只解锁这些子树，
+    清单保留（供之后整树 unlock 或重新 lock 使用）。
+    """
+    if manifest is None:
+        manifest = _manifest_for(root.parent)
+    exc = _read_exceptions(manifest)
+    fallback = exc is None
+    exc = exc or {}
+
+    changed = 0
+
+    def restore(path: Path, rel: str) -> None:
+        nonlocal changed
+        if path.is_symlink() or not path.exists():
+            return
+        mode = os.stat(path).st_mode & 0o7777
+        target = exc.get(rel)
+        if target is None:
+            target = mode | 0o200 if fallback or not (mode & 0o200) else mode
+        if target != mode:
+            os.chmod(path, target)
+            changed += 1
+
+    def walk_base(base: Path) -> None:
+        rel = base.relative_to(root).as_posix()
+        restore(base, rel)
+        for dirpath, dirnames, filenames in os.walk(base, onerror=_walk_error):
+            for name in (*dirnames, *filenames):
+                path = Path(dirpath) / name
+                restore(path, path.relative_to(root).as_posix())
+
+    if targets is None:
+        restore(root, ".")
+        walk_base(root)
+        if manifest.exists():
+            manifest.unlink()
+    else:
+        for base in targets:
+            if base.exists():
+                walk_base(base)
+    return changed
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _make_writable(root: Path) -> None:
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
+        for name in (*dirnames, *filenames):
+            path = Path(dirpath) / name
+            if path.is_symlink():
+                continue
+            mode = os.stat(path).st_mode & 0o7777
+            if not mode & 0o200:
+                os.chmod(path, mode | 0o200)
+    mode = os.stat(root).st_mode & 0o7777
+    if not mode & 0o200:
+        os.chmod(root, mode | 0o200)
+
+
+# --------------------------------------------------------------------------- 同步
+
+
+def _apply_case_guard(repo: Path) -> list[str]:
+    """大小写不敏感 FS（macOS）兼容：上游同目录同时提交 `BaseInfo.vue` 与
+    `baseInfo.vue` 时，两个路径在 FS 上落到同一个 inode，`git status` 会永久
+    显示 1 个改动。只把「`samefile` 证明与保留项是同一文件」的索引项标
+    `skip-worktree`（内容仍在对象库，可用 `git show` 读）。
+
+    大小写敏感 FS 上两个路径是不同文件（`samefile` 为假或其中一方不存在），
+    不做任何标记。进入前先清掉该组的旧标记，避免上游改名后残留。
+    """
+    try:
+        listing = _git(repo, "ls-files", "-z").stdout.split("\0")
+    except RuntimeError:
+        return []
+    groups: dict[str, list[str]] = {}
+    for path in filter(None, listing):
+        groups.setdefault(path.casefold(), []).append(path)
+    marked: list[str] = []
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        parent = repo / Path(group[0]).parent
+        try:
+            on_disk = set(os.listdir(parent))
+        except OSError:
+            on_disk = set()
+        keep = next((p for p in group if Path(p).name in on_disk), group[0])
+        for path in group:
+            _git(repo, "update-index", "--no-skip-worktree", "--", path,
+                 check=False)
+        for path in group:
+            if path == keep:
+                continue
+            try:
+                same = os.path.samefile(repo / keep, repo / path)
+            except OSError:
+                same = False
+            if not same:
+                continue
+            _git(repo, "update-index", "--skip-worktree", "--", path,
+                 check=False)
+            marked.append(path)
+    return marked
+
+
+def _sync_one(repo: dict[str, Any], *, fetch: bool) -> list[str]:
+    """把单仓收敛到 `origin/<branch>`；返回警告清单。"""
+    path, branch = repo["path"], repo["branch"]
+    warnings: list[str] = []
+    if fetch:
+        try:
+            proc = _git(path, "fetch", "--prune", "origin", branch,
+                        timeout=_FETCH_TIMEOUT, check=False)
+            if proc.returncode != 0:
+                warnings.append(f"fetch 失败，沿用本地 origin/{branch}")
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            warnings.append(f"fetch 超时／不可用（{type(exc).__name__}），"
+                            f"沿用本地 origin/{branch}")
+    if _git(path, "rev-parse", "--verify", "-q", f"origin/{branch}",
+            check=False).returncode != 0:
+        raise RuntimeError(f"缺少 origin/{branch}（先解锁并手动 fetch）")
+
+    _git(path, "reset", "--hard", "-q")
+    _git(path, "clean", "-fdxq")
+    _git(path, "checkout", "-B", branch, f"origin/{branch}", "-q")
+    _git(path, "reset", "--hard", "-q", f"origin/{branch}")
+    for marked in _apply_case_guard(path):
+        warnings.append(f"大小写冲突：{marked} 标 skip-worktree（与另一同名异形项是同一文件）")
+
+    dirty = _dirty_count(path)
+    if dirty:
+        raise RuntimeError(f"同步后仍有 {dirty} 个改动")
+    if _branch(path) != branch:
+        raise RuntimeError(f"分支未切到 {branch}（当前 {_branch(path)}）")
+    return warnings
+
+
+def _dry(opts: dict[str, Any], ctx: _Ctx) -> bool:
+    return bool(ctx.dry_run or opts.get("dry-run"))
+
+
+def _run_sync(cfg: dict[str, Any], names: Sequence[str], ctx: _Ctx,
+              opts: dict[str, Any], verb: str) -> int:
+    repos = _select(cfg["repos"], names)
+    if not repos:
+        print(f"错误：{cfg['root_rel']} 下未发现外部仓", file=sys.stderr)
+        return 1
+    if not opts.get("apply") or _dry(opts, ctx):
+        payload = [{"repo": r["rel"], "branch": r["branch"]} for r in repos]
+        if ctx.json:
+            _dump_json({"action": verb, "dry_run": True, "repos": payload})
+        else:
+            for r in repos:
+                print(f"（dry-run）{verb} {r['rel']} → {r['branch']}")
+            print("未做任何改动；确认后加 --apply。")
+        return 0
+
+    root = cfg["root"]
+    results: list[dict[str, Any]] = []
+    failures: list[tuple[str, str]] = []
+    lock_info: dict[str, Any] = {}
+    lock_error: str | None = None
+    try:
+        unlock_tree(root, _cfg_manifest(cfg), [r["path"] for r in repos])
+        for r in repos:
+            try:
+                warns = _sync_one(r, fetch=not opts.get("no-fetch"))
+                results.append({"repo": r["rel"], "ok": True,
+                                "branch": r["branch"], "warnings": warns})
+                if not ctx.json:
+                    print(f"OK  {r['rel']} → {r['branch']}")
+                    for w in warns:
+                        print(f"    ! {w}")
+            except Exception as exc:  # 单仓失败不阻断其余仓
+                failures.append((r["rel"], str(exc)))
+                results.append({"repo": r["rel"], "ok": False, "error": str(exc)})
+                if not ctx.json:
+                    print(f"FAIL {r['rel']}：{exc}")
+    finally:
+        try:
+            changed, exc = lock_tree(root, _cfg_manifest(cfg))
+            lock_info = {"changed": changed, "exceptions": exc}
+            if not ctx.json:
+                print(f"已重新上锁（改动 {changed} 项，例外 {exc} 项）")
+        except Exception as exc:  # 不掩盖原始异常；但必须报出重锁失败
+            lock_error = str(exc)
+            print(f"错误：重新上锁失败：{exc}", file=sys.stderr)
+
+    if lock_error:
+        failures.append(("<重新上锁>", lock_error))
+    if ctx.json:
+        _dump_json({"action": verb, "dry_run": False, "repos": results,
+                          "lock": lock_info, "ok": not failures})
+    elif failures:
+        print(f"\n{len(failures)} 个仓失败：")
+        for rel, err in failures:
+            print(f"  - {rel}: {err}")
+    return 1 if failures else 0
+
+
+def _prune_one(repo: Path, branch: str) -> tuple[list[str], list[str], list[str]]:
+    """只保留本地分支 `branch` 与远程跟踪分支 `origin/<branch>`。
+
+    返回 (删除的本地分支, 删除的远程跟踪分支, 错误)。远程跟踪分支只删本地 refs，
+    不动远端；删后要再看其他分支需解锁并 `git fetch`。
+    """
+    errors: list[str] = []
+    local_refs = _git(repo, "for-each-ref", "--format=%(refname:short)",
+                      "refs/heads").stdout.split()
+    head = _branch(repo)
+    if not any(n.casefold() == branch.casefold() for n in local_refs):
+        return [], [], [f"本地分支 {branch} 不存在（先 tz ext pin --apply）"]
+    if head.casefold() != branch.casefold():
+        return [], [], [f"当前分支 {head} 不是 {branch}（先 tz ext pin --apply）"]
+
+    removed_local: list[str] = []
+    for name in local_refs:
+        # 大小写不敏感 FS 上 prd/PRD 可能是同一条 ref，按 casefold 跳过
+        if name.casefold() == branch.casefold():
+            continue
+        proc = _git(repo, "branch", "-D", name, check=False)
+        if proc.returncode == 0:
+            removed_local.append(name)
+        else:
+            errors.append(_first_line(proc, f"本地分支 {name} 删除失败"))
+
+    keep = f"refs/remotes/origin/{branch}"
+    keep_fold = keep.casefold()
+    remote_refs = _git(repo, "for-each-ref", "--format=%(refname)",
+                       "refs/remotes/origin").stdout.split()
+    matched = [r for r in remote_refs if r.casefold() == keep_fold]
+    removed_remote: list[str] = []
+    for ref in remote_refs:
+        if ref in matched:
+            continue
+        proc = _git(repo, "update-ref", "-d", ref, check=False)
+        if proc.returncode == 0:
+            removed_remote.append(ref.removeprefix("refs/remotes/"))
+        else:
+            errors.append(_first_line(proc, f"远程跟踪分支 {ref} 删除失败"))
+
+    # 缺规范名时补建：本地分支毕业后与 origin 同点；只有大小写变体时也补建规范名。
+    if keep not in matched:
+        source = matched[0] if matched else f"refs/heads/{branch}"
+        sha = _git(repo, "rev-parse", "--verify", "-q", source,
+                   check=False).stdout.strip()
+        if not sha:
+            errors.append(f"缺少 origin/{branch}，且无法从 {source} 补建")
+        elif _git(repo, "update-ref", keep, sha, check=False).returncode != 0:
+            errors.append(f"补建 origin/{branch} 失败")
+        elif matched and not _same_ref_file(repo, keep, matched[0]):
+            # 大小写敏感 FS：变体是另一条 ref，补建规范名后删掉变体
+            for ref in matched:
+                if _git(repo, "update-ref", "-d", ref, check=False).returncode == 0:
+                    removed_remote.append(ref.removeprefix("refs/remotes/"))
+
+    left_local = _git(repo, "for-each-ref", "--format=%(refname:short)",
+                      "refs/heads").stdout.split()
+    left_remote = _git(repo, "for-each-ref", "--format=%(refname)",
+                       "refs/remotes/origin").stdout.split()
+    if not any(n.casefold() == branch.casefold() for n in left_local):
+        errors.append(f"本地分支 {branch} 不存在")
+    if _git(repo, "rev-parse", "--verify", "-q", keep,
+            check=False).returncode != 0:
+        errors.append(f"规范跟踪分支 {keep.removeprefix('refs/remotes/')} 不存在")
+    extra = [r for r in left_remote if r.casefold() != keep_fold]
+    if extra:
+        errors.append(f"仍有远程跟踪分支未删：{', '.join(extra[:3])}")
+    return removed_local, removed_remote, errors
+
+
+def _same_ref_file(repo: Path, a: str, b: str) -> bool:
+    """两条 ref 是否落在同一个文件（大小写不敏感 FS 上为真）。"""
+    try:
+        return os.path.samefile(repo / ".git" / a, repo / ".git" / b)
+    except OSError:
+        return False
+
+
+def _first_line(proc: subprocess.CompletedProcess[str], fallback: str) -> str:
+    lines = (proc.stderr or proc.stdout).strip().splitlines()
+    return lines[0][:200] if lines else fallback
+
+
+def _run_prune(cfg: dict[str, Any], names: Sequence[str], ctx: _Ctx,
+               opts: dict[str, Any]) -> int:
+    repos = _select(cfg["repos"], names)
+    if not repos:
+        print(f"错误：{cfg['root_rel']} 下未发现外部仓", file=sys.stderr)
+        return 1
+    if not opts.get("apply") or _dry(opts, ctx):
+        payload = [{"repo": r["rel"], "branch": r["branch"]} for r in repos]
+        if ctx.json:
+            _dump_json({"action": "prune", "dry_run": True, "repos": payload})
+        else:
+            for r in repos:
+                print(f"（dry-run）prune {r['rel']}：只保留 {r['branch']}"
+                      f"（本地 + origin/{r['branch']}）")
+            print("未做任何改动；确认后加 --apply。")
+        return 0
+
+    root = cfg["root"]
+    results: list[dict[str, Any]] = []
+    failures: list[tuple[str, str]] = []
+    lock_info: dict[str, Any] = {}
+    lock_error: str | None = None
+    try:
+        unlock_tree(root, _cfg_manifest(cfg), [r["path"] for r in repos])
+        for r in repos:
+            try:
+                local, remote, errors = _prune_one(r["path"], r["branch"])
+                results.append({"repo": r["rel"], "ok": not errors,
+                                "branch": r["branch"],
+                                "removed_local": local,
+                                "removed_remote": remote,
+                                "errors": errors})
+                if not ctx.json:
+                    print(f"OK  {r['rel']}：删除本地 {len(local)} 个、"
+                          f"远程跟踪 {len(remote)} 个，保留 {r['branch']}")
+                    for err in errors:
+                        print(f"    ! {err}")
+                if errors:
+                    failures.append((r["rel"], "；".join(errors)))
+            except Exception as exc:  # 单仓失败不阻断其余仓
+                failures.append((r["rel"], str(exc)))
+                results.append({"repo": r["rel"], "ok": False, "error": str(exc)})
+                if not ctx.json:
+                    print(f"FAIL {r['rel']}：{exc}")
+    finally:
+        try:
+            changed, exc = lock_tree(root, _cfg_manifest(cfg))
+            lock_info = {"changed": changed, "exceptions": exc}
+            if not ctx.json:
+                print(f"已重新上锁（改动 {changed} 项，例外 {exc} 项）")
+        except Exception as exc:  # 不掩盖原始异常；但必须报出重锁失败
+            lock_error = str(exc)
+            print(f"错误：重新上锁失败：{exc}", file=sys.stderr)
+
+    if lock_error:
+        failures.append(("<重新上锁>", lock_error))
+    if ctx.json:
+        _dump_json({"action": "prune", "dry_run": False, "repos": results,
+                          "lock": lock_info, "ok": not failures})
+    elif failures:
+        print(f"\n{len(failures)} 个仓未完全清理：")
+        for rel, err in failures:
+            print(f"  - {rel}: {err}")
+    return 1 if failures else 0
+
+
+# --------------------------------------------------------------------------- 命令
+
+
+def _reject_positional(cmd: str, pos: Sequence[str]) -> int | None:
+    if pos:
+        print(f"错误：{cmd} 不接受位置参数（收到 {pos[0]!r}）", file=sys.stderr)
+        return 2
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    root_arg: str | None = None
+    json_mode = False
+    dry_run_global = False
+    # 全局标志（置于命令前）：--root DIR / --json / --dry-run
+    while args and args[0] in ("--root", "--json", "--dry-run", "-h", "--help"):
+        a = args.pop(0)
+        if a == "--root":
+            if not args:
+                print("--root 缺值", file=sys.stderr)
+                return 2
+            root_arg = args.pop(0)
+        elif a == "--json":
+            json_mode = True
+        elif a == "--dry-run":
+            dry_run_global = True
+        else:
+            print(USAGE)
+            return 0
+
+    # 子命令后的 -h/--help 也要只打印帮助（不得触发 unlock/prune 等真操作）
+    if not args or any(a in ("-h", "--help") for a in args):
+        print(USAGE)
+        return 0
+    cmd, rest = args[0], args[1:]
+    if cmd not in _OPTS:
+        return _unknown(cmd, USAGE)
+    pos, opts = _parse(rest, bools=("apply", "dry-run", "no-fetch"))
+    unknown = set(opts) - _OPTS[cmd]
+    if unknown:
+        print(f"错误：{cmd} 不认识选项 --{sorted(unknown)[0]}", file=sys.stderr)
+        return 2
+
+    ctx = _Ctx(json_mode=json_mode, dry_run=dry_run_global)
+    base = resolve_root(root_arg)
+    try:
+        cfg = load_config(base=base)
+    except (FileNotFoundError, tomllib.TOMLDecodeError, OSError) as exc:
+        print(f"错误：无法读取配置 {base / CONFIG_NAME}：{exc}", file=sys.stderr)
+        return 1
+    if not cfg["root"].exists():
+        print(f"错误：{cfg['root_rel']} 不存在（未拉取外部仓）", file=sys.stderr)
+        return 1
+
+    try:
+        return _dispatch(cmd, pos, opts, cfg, ctx)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 1
+
+
+def _dispatch(cmd: str, pos: list[str], opts: dict[str, Any],
+              cfg: dict[str, Any], ctx: _Ctx) -> int:
+    manifest = _cfg_manifest(cfg)
+    if cmd == "status":
+        return _reject_positional(cmd, pos) or _status(cfg, ctx)
+    if cmd in ("pin", "update"):
+        return _run_sync(cfg, pos, ctx, opts, "切换" if cmd == "pin" else "更新")
+    if cmd == "prune":
+        return _run_prune(cfg, pos, ctx, opts)
+    if cmd == "lock":
+        if (err := _reject_positional(cmd, pos)) is not None:
+            return err
+        if _dry(opts, ctx):
+            print(f"（dry-run）将把 {cfg['root_rel']} 整棵树置为只读")
+            return 0
+        if _is_locked(cfg["root"]):
+            print(f"{cfg['root_rel']} 已处于只读锁定状态")
+            return 0
+        changed, exc = lock_tree(cfg["root"], manifest)
+        return _ok(ctx, f"已上锁：{changed} 项去写，{exc} 项例外",
+                   data={"changed": changed, "exceptions": exc, "locked": True})
+    if cmd == "unlock":
+        if (err := _reject_positional(cmd, pos)) is not None:
+            return err
+        if _dry(opts, ctx):
+            print(f"（dry-run）将恢复 {cfg['root_rel']} 的写权限")
+            return 0
+        if not _is_locked(cfg["root"]):
+            if manifest.exists():
+                manifest.unlink()
+                print(f"{cfg['root_rel']} 未锁定（已清理残留清单）")
+            else:
+                print(f"{cfg['root_rel']} 未锁定")
+            return 0
+        changed = unlock_tree(cfg["root"], manifest)
+        return _ok(ctx, f"已解锁：{changed} 项恢复写位",
+                   data={"changed": changed, "locked": False})
+    return _copy(cfg, pos, ctx, opts)
+
+
+def _status(cfg: dict[str, Any], ctx: _Ctx) -> int:
+    rows: list[list[Any]] = []
+    payload: list[dict[str, Any]] = []
+    for r in cfg["repos"]:
+        branch = _branch(r["path"])
+        dirty = _dirty_count(r["path"])
+        locked = _is_locked(r["path"])
+        behind, ahead = _ahead_behind(r["path"], r["branch"])
+        delta = "-" if behind is None else f"{behind}/{ahead}"
+        rows.append([r["rel"], branch, r["branch"], dirty,
+                     "锁" if locked else "开", delta])
+        payload.append({"repo": r["rel"], "branch": branch,
+                        "expected": r["branch"], "dirty": dirty,
+                        "locked": locked, "behind": behind, "ahead": ahead})
+    root_locked = _is_locked(cfg["root"])
+    if ctx.json:
+        _dump_json({"root_locked": root_locked, "repos": payload})
+        return 0
+    print(_render_table(
+        ["仓库", "当前分支", "生产分支", "脏文件", "锁", "落后/领先"], rows))
+    assets = cfg.get("assets") or []
+    suffix = f"；素材目录 {'/'.join(assets)} 随整棵树一起锁定" if assets else ""
+    print(f"\n整棵树：{'只读锁定' if root_locked else '可写（未锁）'}{suffix}")
+    return 0
+
+
+def _copy(cfg: dict[str, Any], pos: Sequence[str], ctx: _Ctx,
+          opts: dict[str, Any]) -> int:
+    if not 1 <= len(pos) <= 2:
+        print("用法：ext-repo-guard copy <仓> [目标目录]", file=sys.stderr)
+        return 2
+    repos = _select(cfg["repos"], [pos[0]])
+    repo = repos[0]["path"]
+    dest = Path(pos[1]).expanduser() if len(pos) > 1 else _cfg_copy_root(cfg) / repo.name
+    if dest.exists():
+        print(f"错误：目标已存在 {dest}（先删除或换目标）", file=sys.stderr)
+        return 1
+    if _dry(opts, ctx):
+        print(f"（dry-run）将复制 {_rel_path(repo)} → {_rel_path(dest)}")
+        return 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(repo, dest, symlinks=True)
+    _make_writable(dest)
+    return _ok(ctx, f"已复制到 {_rel_path(dest)}（可写副本）",
+               data={"source": _rel_path(repo), "dest": _rel_path(dest)})
+
+
+if __name__ == "__main__":
+    sys.exit(main())
