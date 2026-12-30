@@ -34,7 +34,7 @@
     {
       "name": "http-probe",
       "description": "HTTP 探测与 API 调试 CLI — 零依赖 urllib，显式超时、非 2xx 回显响应体、可选按项目响应契约解包；默认 base_url/鉴权头走项目声明段",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "path": "http-probe/"
     },
     {
