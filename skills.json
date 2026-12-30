@@ -86,12 +86,6 @@
       "path": "redis-cli/"
     },
     {
-      "name": "sub2cfg",
-      "description": "订阅链接转代理配置 — 从订阅 URL 或节点信息生成 Clash/Sing-box/DAE 三平台完整配置",
-      "version": "0.1.4",
-      "path": "sub2cfg/"
-    },
-    {
       "name": "svc-ops",
       "description": "服务生命周期编排 CLI — 服务表驱动 start/stop/restart/status/health；后台起进程、PID/日志落盘、等就绪、端口只回收监听者",
       "version": "0.2.0",

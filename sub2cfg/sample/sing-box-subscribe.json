@@ -1,6 +1,0 @@
-{"outbounds": [
-  {"type":"direct","tag":"DIRECT"},
-  {"type":"anytls","tag":"🇭🇰 香港 01","server":"ex.com","server_port":443,"password":"x","tls":{"enabled":true,"server_name":"sni.ex.com"}},
-  {"type":"shadowsocks","tag":"ss-out","server":"ss.ex.com","server_port":443,"method":"aes-256-gcm","password":"sspass"},
-  {"type":"trojan","tag":"trojan-out","server":"tr.ex.com","server_port":443,"password":"tpass","tls":{"enabled":true,"server_name":"tr.ex.com"}}
-]}
