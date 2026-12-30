@@ -32,10 +32,12 @@ echo "$*" >> "$STATE/calls.log"
 case "$1 $2" in
   "run list")
     if [ -n "${FAKE_LIST_FAIL:-}" ]; then echo "api down" >&2; exit 1; fi
+    if [ -f "$STATE/triggered" ] && [ -n "${FAKE_LIST_FAIL_AFTER:-}" ]; then echo "connection reset" >&2; exit 1; fi
     if [ -f "$STATE/triggered" ]; then printf '200\n100\n'; else printf '100\n'; fi
     exit 0 ;;
   "workflow run")
     touch "$STATE/triggered"
+    if [ -n "${FAKE_PRINT_URL:-}" ]; then printf 'https://github.com/example/skills/actions/runs/200\n'; fi
     if [ -n "${FAKE_REMOTE_CLONE:-}" ]; then
       (
         cd "$FAKE_REMOTE_CLONE" || exit 1
@@ -186,6 +188,16 @@ class TestReleaseScriptRepo(unittest.TestCase):
             self.assertIn("--no-wait", r.stdout)
             self.assertNotIn("invalid option", r.stderr)
             self.assertEqual((repo / "demo" / "VERSION").read_text(encoding="utf-8").strip(), "1.2.3")
+
+    def test_trigger_url_avoids_run_list_polling(self):
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t)
+            repo, _ = _make_repo(base)
+            bindir, state = _make_fake_gh(base)
+            r = self._run(repo, "demo", "--no-wait",
+                          env=_env(bindir, state, FAKE_PRINT_URL="1", FAKE_LIST_FAIL_AFTER="1"))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("已触发 run #200", r.stdout)
 
     def test_run_list_failure_fails_fast(self):
         with tempfile.TemporaryDirectory() as t:

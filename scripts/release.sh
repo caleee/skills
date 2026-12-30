@@ -139,26 +139,28 @@ BEFORE="${BEFORE_OUT%%$'\n'*}"
 BEFORE="${BEFORE:-0}"
 
 printf '触发 %s（skill=%s，预计 %s -> %s，tag %s）...\n' "$WORKFLOW" "$SKILL" "$CURRENT" "$NEW" "$TAG"
-if ! gh workflow run "$WORKFLOW" --ref "$BRANCH" -f "skill=$SKILL" 2>"$ERR_FILE"; then
+if ! TRIGGER_OUT="$(gh workflow run "$WORKFLOW" --ref "$BRANCH" -f "skill=$SKILL" 2>"$ERR_FILE")"; then
   printf 'gh workflow run 失败：%s\n' "$(cat "$ERR_FILE" 2>/dev/null)" >&2; exit 1
 fi
-
-RUN_ID=""
-DEADLINE=$(( $(date +%s) + FIND_TIMEOUT ))
-while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-  LATESTS_OUT="$(run_ids 2>"$ERR_FILE" || true)"
-  for id in $LATESTS_OUT; do
-    if [ "$id" -gt "$BEFORE" ] 2>/dev/null; then
-      if [ -n "$RUN_ID" ] && [ "$RUN_ID" != "$id" ]; then
-        printf '检测到多个新 run（#%s, #%s），可能并发触发；请手动 `gh run list --workflow=%s` 核对\n' "$RUN_ID" "$id" "$WORKFLOW" >&2
-        exit 1
+# 新版 gh 在 workflow run 成功后直接打印 run URL → 可直接取 run id（省去 run list 轮询，也避开 API 抖动）
+RUN_ID="$(printf '%s\n' "$TRIGGER_OUT" | sed -n 's#.*/actions/runs/\([0-9][0-9]*\).*#\1#p' | head -1)"
+if [ -z "$RUN_ID" ]; then
+  DEADLINE=$(( $(date +%s) + FIND_TIMEOUT ))
+  while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+    LATESTS_OUT="$(run_ids 2>"$ERR_FILE" || true)"
+    for id in $LATESTS_OUT; do
+      if [ "$id" -gt "$BEFORE" ] 2>/dev/null; then
+        if [ -n "$RUN_ID" ] && [ "$RUN_ID" != "$id" ]; then
+          printf '检测到多个新 run（#%s, #%s），可能并发触发；请手动 `gh run list --workflow=%s` 核对\n' "$RUN_ID" "$id" "$WORKFLOW" >&2
+          exit 1
+        fi
+        RUN_ID="$id"
       fi
-      RUN_ID="$id"
-    fi
+    done
+    [ -n "$RUN_ID" ] && break
+    sleep 2
   done
-  [ -n "$RUN_ID" ] && break
-  sleep 2
-done
+fi
 if [ -z "$RUN_ID" ]; then
   printf '未能定位新触发的 run（%s 秒内未出现）；请用 `gh run list --workflow=%s` 手动查看' "$FIND_TIMEOUT" "$WORKFLOW" >&2
   if [ -s "$ERR_FILE" ]; then printf '（最后错误：%s）' "$(cat "$ERR_FILE" 2>/dev/null)" >&2; fi
