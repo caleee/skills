@@ -28,7 +28,7 @@
     {
       "name": "ext-repo-guard",
       "description": "外部只读参考仓治理 — 整棵树去写权限锁定／按清单精确解锁、钉生产分支、更新、修剪分支、可写副本；只读参考仓与可写小仓边界清晰",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "path": "ext-repo-guard/"
     },
     {
