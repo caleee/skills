@@ -37,7 +37,7 @@
 | **ext-repo-guard（外部参考仓只读治理）** | 管**外部只读参考仓**的 skill：整棵树去写权限锁定／按清单精确解锁／钉生产分支／更新／修剪／可写副本（`cli/ext-repo-guard`）。**判据来自 skill，取值来自 `.ext-repo-guard.toml`** | 外部仓治理（泛称） |
 | **nested-repos（大小仓双轨）** | 管大仓内嵌可写小仓的 skill：双轨模型／初始化六步／提交确认／快照绑定（`cli/nested-repos snapshot`，取值 `.nested-repos.toml`） | 嵌套仓管理（泛称） |
 | **`.llm-wiki.toml`** | 项目根的**机器可读**配置（端口/目录/预算/drift watch）；与 `AGENTS.md` 的 `## 知识库`（自然语言）声明段配套 | — |
-| **office-docs（办公文档）** | 管办公文档**内容轴**的 skill：PPTX 零依赖定点编辑（只改目标字节、可 diff 回填）／XLSX 读取与 md→xlsx／DOCX md→docx 渲染与出口自检、交付目录树（`office-docs docx …`）。**判据来自 skill，基线取值来自项目 `## 办公文档` 声明段 ＋ `.office-docs.toml`** | 汇报材料编辑（泛称） |
+| **office-docs（办公文档）** | 管办公文档**内容轴**的 skill：PPTX 零依赖定点编辑（只改目标字节、可 diff 回填）／XLSX 读取与 md↔xlsx／DOCX md↔docx 渲染与出口自检、交付目录树（`office-docs docx …`）／三域逆推 md 与差异回填（`to-md`／`diff`／`backfill-md`）。**判据来自 skill，基线取值来自项目 `## 办公文档` 声明段 ＋ `.office-docs.toml`** | 汇报材料编辑（泛称） |
 | **ref（office-docs 寻址）** | PPTX 内定位单元的坐标语法（`slide2!sp[3]`／`slide2!tbl0.r1.c2`／`.p0`）；序号与 `dump` 一致，坐标一律 pt | 位置引用（易与行号混） |
 | **`.office-docs.toml`** | 项目根的**机器可读**配置（`[baseline]` 只读模板基线目录；`[docx]` 模板/清洗规则集/IP 白名单/交付目录树）；与 `AGENTS.md` 的 `## 办公文档`（自然语言）声明段配套 | — |
 | **mysql-cli（数据库访问）** | 管**数据库访问与搬运**的 skill：连通探测／查询／脚本／表清单／采样／备份／批量导入（INSERT→DDL）／Flyway checksum 自检。**判据来自 skill，连接取值来自项目 `## 数据库` 声明段 ＋ `.mysql-cli.toml`** | DB 工具（泛称） |

@@ -187,9 +187,9 @@ class TestPureFunctions(_Tmp):
         self.assertNotIn("请求主表", toc)
 
     def test_opt_treats_following_flag_as_missing_value(self):
-        self.assertIsNone(od._dx_opt(["--out", "--template", "x"], "--out"))
-        self.assertEqual(od._dx_opt(["--out=ok.docx"], "--out"), "ok.docx")
-        self.assertEqual(od._dx_opt(["--out", "ok.docx"], "--out"), "ok.docx")
+        self.assertIsNone(od._opt_val(["--out", "--template", "x"], "--out"))
+        self.assertEqual(od._opt_val(["--out=ok.docx"], "--out"), "ok.docx")
+        self.assertEqual(od._opt_val(["--out", "ok.docx"], "--out"), "ok.docx")
 
     def test_positionals_skips_option_values(self):
         rest = ["a.md", "--out", "x.docx", "--title", "标题", "b.md"]

@@ -6,6 +6,7 @@
 把 tenant `tz report`／`tz docx` 域的通用能力抽成本 skill：**PPTX** 只改目标 `<a:t>` 文本字节、其余
 zip 条目逐字保留（改动可 diff、可回填 md）；**XLSX** 零依赖读（值＋样式＋合并＋尺寸）与
 md 管道表格 → xlsx；**DOCX** md→docx 渲染（pandoc）、出口自检、交付目录树与批量构建校验。
+三域均支持**逆推 md**（`to-md` 全量内容层逆推、`diff` 文字/单元格级差异、`backfill-md` exact-match 回填 md 源）。
 **stdlib-only**（`pptx check --render` 可选调用本机 PowerPoint；`docx render` 需本机 pandoc、
 `docx figure` 需 mmdc）。
 
@@ -20,10 +21,12 @@ md 管道表格 → xlsx；**DOCX** md→docx 渲染（pandoc）、出口自检�
 from __future__ import annotations
 
 import datetime as _dt
+import difflib
 import glob
 import html
 import json
 import os
+import posixpath
 import re
 import shutil
 import struct
@@ -106,18 +109,27 @@ class Context:
 USAGE = """用法：
   office-docs [--root DIR] [--baseline-dir DIR] [--json] [--dry-run] <pptx|xlsx|docx> <子命令> [参数]
 
-  office-docs docx ...（见 `office-docs docx --help`：init／render／check／build／verify／tree／figure）
+  office-docs docx ...（见 `office-docs docx --help`：init／render／check／build／verify／tree／figure／to-md／diff／backfill-md）
   office-docs pptx ...（下方）
   office-docs xlsx dump  <file> [--sheet <显示名> | --index N] [--all] [--json]   工作表结构（值＋样式摘要＋合并）
   office-docs xlsx from-md <源.md> --out <目标.xlsx> [--table N] [--sheet <名>] [--list] [--force] [--append]
                           md 管道表格 → xlsx（表头加粗＋冻结首行；--list 只列表格不生成；
                           --append 向已有文件追加工作表，表头须与首表一致）
+  office-docs xlsx to-md <file.xlsx> [--out <md>] [--sheet <名>|--index N] [--range A1:H97] [--no-meta]
+                          xlsx → Markdown（逐 sheet 管道表；首行表头；合并注释）
+  office-docs xlsx diff  <旧.xlsx> <新.xlsx> [--json]      单元格级差异（增删 sheet 单条哨兵）
+  office-docs xlsx backfill-md <source.md> --base <旧> --edited <新> [--out <md>] [--apply] [--json]
+                          按 diff 回填 md 源（exact-match；默认只报告不写；--apply 先留 <名>.bak.md）
 
 pptx 子命令：
   office-docs pptx dump  <file> [--json]                  结构清单（形状／表格单元格＋ref）
   office-docs pptx find  <file> <文本> [--json]           按文本找 ref
   office-docs pptx set   <file> --at <ref> --text <文本> [--run N] [--merge] [--out <file>] [--dry-run] [--force]
   office-docs pptx diff  <旧.pptx> <新.pptx> [--json]      文字级差异（回填 md 用）
+  office-docs pptx to-md <file.pptx> [--out <md>] [--slides 1,3-5] [--no-notes]
+                          逆推 Markdown（形状段落／表格／讲稿备注；内容层，不还原版式）
+  office-docs pptx backfill-md <source.md> --base <旧> --edited <新> [--out <md>] [--apply] [--json]
+                          按 diff 回填 md 源（exact-match；默认只报告不写；--apply 先留 <名>.bak.md）
   office-docs pptx media     <file> [--json]                  媒体清单（图、大、被哪页引用）
   office-docs pptx put-image <file> --at <imageN.png> --from <源图> [--out <file>] [--force]
   office-docs pptx check <file> [--render] [--render-out <pdf>] [--json]
@@ -272,18 +284,26 @@ def _shared_strings(z: zipfile.ZipFile) -> list[str]:
             for si in ET.fromstring(z.read("xl/sharedStrings.xml"))]
 
 
+def _sheets_in(z: zipfile.ZipFile) -> list[tuple[str, str]]:
+    """[(表名, 工作表部件路径)]，按 workbook 顺序（复用已打开的 zip）。"""
+    names = set(z.namelist())
+    if "xl/workbook.xml" not in names or "xl/_rels/workbook.xml.rels" not in names:
+        raise XlsxError("不是合法的 xlsx（缺 xl/workbook.xml 或关系表）")
+    rels = {r.get("Id"): r.get("Target", "") for r in
+            ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+    out = []
+    for sh in ET.fromstring(z.read("xl/workbook.xml")).iter(M + "sheet"):
+        tgt = rels.get(sh.get(RNS + "id"), "").lstrip("/")
+        out.append((sh.get("name"), tgt if tgt.startswith("xl/") else "xl/" + tgt))
+    return out
+
+
 def sheets(path: str) -> list[tuple[str, str]]:
     """[(表名, 工作表部件路径)]，按 workbook 顺序。"""
     if not os.path.isfile(path):
         raise XlsxError(f"文件不存在：{path}")
     with zipfile.ZipFile(path) as z:
-        rels = {r.get("Id"): r.get("Target", "") for r in
-                ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
-        out = []
-        for sh in ET.fromstring(z.read("xl/workbook.xml")).iter(M + "sheet"):
-            tgt = rels.get(sh.get(RNS + "id"), "").lstrip("/")
-            out.append((sh.get("name"), tgt if tgt.startswith("xl/") else "xl/" + tgt))
-        return out
+        return _sheets_in(z)
 
 
 def _children(root: ET.Element, tag: str) -> list[ET.Element]:
@@ -443,8 +463,10 @@ def sheet_list(path: str) -> list[dict]:
 
 def _sheet_xml(path: str, sheet: str | None, index: int | None = None
                ) -> tuple[str, ET.Element, list[str], dict]:
+    if not os.path.isfile(path):
+        raise XlsxError(f"文件不存在：{path}")
     with zipfile.ZipFile(path) as z:
-        all_sheets = sheets(path)
+        all_sheets = _sheets_in(z)
         if not all_sheets:
             raise XlsxError("工作簿里没有工作表")
         if index is not None:
@@ -520,6 +542,152 @@ def grid(path: str, sheet: str | None, ref: str, index: int | None = None) -> di
             "cells": cells, "merged": inside,
             "col_widths": [c.get("width") for c in cols] if cols is not None else [],
             "row_heights": [heights.get(r) for r in range(r1, r2 + 1)]}
+
+
+# ---------- 逆推 md（to-md）与单元格级差异（diff／backfill-md） ----------
+
+def _md_cell(text: str) -> str:
+    """markdown 管道表单元格转义：`|` → `\\|`；换行 → `<br>`。"""
+    return text.replace("|", "\\|").replace("\r\n", "\n").replace("\n", "<br>")
+
+
+def _md_table_lines(rows: list[list[str]]) -> list[str]:
+    """二维文本 → GFM 管道表（首行表头）；空表返回占位。"""
+    if not rows or not any(any(c.strip() for c in r) for r in rows):
+        return ["（空表）"]
+    ncol = max(len(r) for r in rows)
+
+    def pad(r: list[str]) -> list[str]:
+        return r + [""] * (ncol - len(r))
+
+    lines = ["| " + " | ".join(_md_cell(c) for c in pad(rows[0])) + " |",
+             "|" + "|".join(" --- " for _ in range(ncol)) + "|"]
+    for r in rows[1:]:
+        lines.append("| " + " | ".join(_md_cell(c) for c in pad(r)) + " |")
+    return lines
+
+
+def _xlsx_cells(root: ET.Element, ss: list[str], styles: dict) -> dict[str, str]:
+    """一个 sheet 的全部**非空**单元格：ref → 文本（按 `_cell_text` 可视化文本）。"""
+    cells: dict[str, str] = {}
+    for row in root.findall(M + "sheetData/" + M + "row"):
+        for c in row.findall(M + "c"):
+            ref = c.get("r")
+            if not ref:
+                continue
+            txt = _cell_text(c, ss, styles)
+            if txt != "":
+                cells[ref] = txt
+    return cells
+
+
+def _xlsx_merged(root: ET.Element) -> list[str]:
+    mc = root.find(M + "mergeCells")
+    return [x.get("ref") for x in mc if x.get("ref")] if mc is not None else []
+
+
+def xlsx_to_md(path: str, *, sheet: str | None = None, index: int | None = None,
+               range_ref: str | None = None, meta: bool = True) -> str:
+    """xlsx → Markdown（逐 sheet 管道表；首行作表头；合并以 HTML 注释附注）。"""
+    if not os.path.isfile(path):
+        raise XlsxError(f"文件不存在：{path}")
+    with zipfile.ZipFile(path) as z:
+        all_sheets = _sheets_in(z)
+        if not all_sheets:
+            raise XlsxError("工作簿里没有工作表")
+        if sheet is not None and index is not None:
+            raise XlsxError("--sheet 与 --index 只能给一个")
+        if index is not None:
+            if not 1 <= index <= len(all_sheets):
+                raise XlsxError("没有第 %d 个工作表（共 %d 个）" % (index, len(all_sheets)))
+            picked = [all_sheets[index - 1]]
+        elif sheet is not None:
+            hit = [x for x in all_sheets if x[0] == sheet]
+            if not hit:
+                raise XlsxError("没有工作表 %r（有：%s；也可用 --index 按序号选）"
+                                % (sheet, "、".join("%d=%s" % (i, n)
+                                                   for i, (n, _) in enumerate(all_sheets, 1))))
+            picked = hit
+        elif range_ref is not None:
+            picked = all_sheets[:1]                 # --range 只作用选中表：未指定则第 1 张
+        else:
+            picked = all_sheets
+        ss = _shared_strings(z)
+        styles = _styles(z)
+        out: list[str] = []
+        for name, part in picked:
+            out.append(f"## 工作表：{name}")
+            out.append("")
+            if range_ref is not None:
+                g = grid(path, name, range_ref)
+                rows = [[c["text"] for c in row] for row in g["cells"]]
+                if not any(any(c for c in r) for r in rows):
+                    out.append("（空）")
+                else:
+                    out.extend(_md_table_lines(rows))
+                merged = g["merged"]
+            else:
+                root = ET.fromstring(z.read(part))
+                by_ref = _xlsx_cells(root, ss, styles)
+                if not by_ref:
+                    out.append("（空）")
+                    merged = []
+                else:
+                    row_map: dict[int, dict[int, str]] = {}
+                    for ref, txt in by_ref.items():
+                        ci, rn = split_ref(ref)
+                        row_map.setdefault(rn, {})[ci] = txt
+                    rmin, rmax = min(row_map), max(row_map)
+                    cmax = max(ci for row in row_map.values() for ci in row)
+                    rows = [[row_map.get(rn, {}).get(ci, "") for ci in range(cmax + 1)]
+                            for rn in range(rmin, rmax + 1)]
+                    out.extend(_md_table_lines(rows))
+                    merged = _xlsx_merged(root)
+            if meta and merged:
+                out.append("")
+                out.append(f"<!-- merged: {', '.join(merged)} -->")
+            out.append("")
+    while out and out[-1] == "":
+        out.pop()
+    return "\n".join(out) + "\n"
+
+
+def xlsx_cell_items(path: str) -> dict[str, dict[str, str]]:
+    """`{显示名: {cell_ref: 文本}}`（只含非空单元格）——diff／backfill 的输入。"""
+    if not os.path.isfile(path):
+        raise XlsxError(f"文件不存在：{path}")
+    with zipfile.ZipFile(path) as z:
+        all_sheets = _sheets_in(z)
+        ss = _shared_strings(z)
+        styles = _styles(z)
+        out: dict[str, dict[str, str]] = {}
+        for name, part in all_sheets:
+            root = ET.fromstring(z.read(part))
+            out[name] = _xlsx_cells(root, ss, styles)
+    return out
+
+
+def xlsx_diff(old: str, new: str) -> list[dict]:
+    """两份 xlsx 的单元格级差异：`{ref:"<sheet>!<A1>", old, new}`；增删 sheet 单条哨兵。"""
+    a, b = xlsx_cell_items(old), xlsx_cell_items(new)
+    changes: list[dict] = []
+    for name in a:
+        if name not in b:
+            changes.append({"ref": name, "old": "[删除工作表]", "new": None})
+            continue
+        ca, cb = a[name], b[name]
+        for ref in sorted(set(ca) | set(cb)):
+            va, vb = ca.get(ref), cb.get(ref)
+            if va == vb:
+                continue
+            changes.append({"ref": f"{name}!{ref}",
+                            "old": va if va not in (None, "") else None,
+                            "new": vb if vb not in (None, "") else None})
+    for name in b:
+        if name not in a:
+            changes.append({"ref": name, "old": None, "new": "[新增工作表]"})
+    changes.sort(key=lambda c: c["ref"])
+    return changes
 
 
 # ---------- 写出：md 表格 → xlsx（`D-077`） ----------
@@ -952,8 +1120,7 @@ def dump(path: str) -> dict:
     """结构清单：逐页列出**带文字的形状**与表格单元格（含 ref／run 数）。"""
     infos, data = load(path)
     slides = []
-    for name in sorted((i.filename for i in infos if SLIDE_RE.match(i.filename)),
-                       key=lambda n: int(SLIDE_RE.match(n).group(1))):
+    for name in _pptx_slide_names(infos):
         n = int(SLIDE_RE.match(name).group(1))
         xml = data[name].decode("utf-8")
         shapes = []
@@ -2196,6 +2363,154 @@ def diff(old: str, new: str) -> list[dict]:
     return changes
 
 
+# ---------- 逆推 md（to-md）与段落级文本项（backfill-md 用） ----------
+
+def _pptx_paras(scope: str) -> list[str]:
+    """scope 内按 `<a:p>` 分段（保留段落边界），每段拼 `<a:t>` 文本（已反转义）。"""
+    return ["".join(runs(m.group(0))) for m in re.finditer(P_RE, scope, re.S)]
+
+
+def _pptx_shape_is_title(scope: str) -> bool:
+    m = re.search(r"<p:ph\b[^>]*>", scope)
+    return bool(m and re.search(r'\btype="(?:title|ctrTitle)"', m.group(0)))
+
+
+def _pptx_notes_paras(data: dict[str, bytes], slide_n: int) -> list[str]:
+    """按 rels 的 notesSlide 关系读讲稿备注段落（不猜 notesSlide 编号）。"""
+    raw = data.get(f"ppt/slides/_rels/slide{slide_n}.xml.rels")
+    if raw is None:
+        return []
+    m = re.search(r'Target="([^"]*notesSlide[^"]*)"', raw.decode("utf-8", "ignore"))
+    if not m:
+        return []
+    target = m.group(1)
+    if target.startswith("/"):
+        target = target.lstrip("/")
+    else:
+        target = posixpath.normpath(posixpath.join("ppt/slides", target))
+    blob = data.get(target)
+    if blob is None:
+        return []
+    return [p for p in _pptx_paras(blob.decode("utf-8", "ignore")) if p.strip()]
+
+
+def _pptx_slide_names(infos: list[zipfile.ZipInfo]) -> list[str]:
+    return sorted((i.filename for i in infos if SLIDE_RE.match(i.filename)),
+                  key=lambda n: int(SLIDE_RE.match(n).group(1)))
+
+
+def _pptx_table_segs(xml: str) -> list[tuple[int, str]]:
+    """slide XML 里的表格（`a:tbl`）`graphicFrame` 段及起始偏移（阅读序回退用）。"""
+    return [(m.start(), m.group(0)) for m in re.finditer(GF_RE, xml, re.S)
+            if "<a:tbl>" in m.group(0)]
+
+
+def _pptx_table_rows(seg: str) -> list[list[str]]:
+    rows = []
+    for tr in re.finditer(TR_RE, seg, re.S):
+        cells = []
+        for tc in re.finditer(TC_RE, tr.group(0), re.S):
+            cells.append("\n".join(p for p in _pptx_paras(tc.group(0)) if p.strip()))
+        rows.append(cells)
+    return rows
+
+
+def pptx_to_md(path: str, *, slides: list[int] | None = None,
+               notes: bool = True) -> str:
+    """pptx → Markdown（**内容层**：形状段落／表格／讲稿备注；不还原版式）。"""
+    infos, data = load(path)
+    names = _pptx_slide_names(infos)
+    total = len(names)
+    if slides is not None:
+        bad = [n for n in slides if n < 1 or n > total]
+        if bad:
+            raise PptxError(f"--slides 越界：{bad[0]}（共 {total} 页）")
+        want = set(slides)
+    else:
+        want = set(range(1, total + 1))
+    out: list[str] = []
+    for name in names:
+        n = int(SLIDE_RE.match(name).group(1))
+        if n not in want:
+            continue
+        xml = data[name].decode("utf-8")
+        items: list[dict] = []
+        for m in re.finditer(SP_RE, xml, re.S):
+            seg = m.group(0)
+            paras = [p for p in _pptx_paras(seg) if p.strip()]
+            if not paras:
+                continue
+            items.append({"kind": "sp", "at": _box(seg), "paras": paras,
+                          "title": _pptx_shape_is_title(seg), "order": m.start()})
+        for _ti, (pos, seg) in enumerate(_pptx_table_segs(xml)):
+            items.append({"kind": "tbl", "at": _box(seg), "rows": _pptx_table_rows(seg),
+                          "order": pos})
+
+        def _rkey(it: dict):
+            at = it.get("at")
+            if at:
+                return (0, round(at["y"] / 4), at["x"], it["order"])
+            return (1, 0, 0, it["order"])
+
+        items.sort(key=_rkey)
+        title_item = next((it for it in items if it["kind"] == "sp" and it["title"]), None)
+        if title_item is None:
+            title_item = next((it for it in items if it["kind"] == "sp"), None)
+        out.append(f"## 第 {n} 页")
+        out.append("")
+        for it in items:
+            if it is title_item:
+                out.append("### " + " ".join(it["paras"]).strip())
+                out.append("")
+            elif it["kind"] == "sp":
+                out.extend("- " + p for p in it["paras"])
+                out.append("")
+            else:
+                out.extend(_md_table_lines(it["rows"]))
+                out.append("")
+        if notes:
+            note_paras = _pptx_notes_paras(data, n)
+            if note_paras:
+                out.append("> 备注：" + note_paras[0])
+                out.extend("> " + p for p in note_paras[1:])
+                out.append("")
+    while out and out[-1] == "":
+        out.pop()
+    return "\n".join(out) + "\n"
+
+
+def pptx_text_items(path: str) -> list[dict]:
+    """段落级文本项（`backfill-md` 的输入）：形状每段一项；表格单元格整格一项。"""
+    infos, data = load(path)
+    out: list[dict] = []
+    for name in _pptx_slide_names(infos):
+        n = int(SLIDE_RE.match(name).group(1))
+        xml = data[name].decode("utf-8")
+        for si, m in enumerate(re.finditer(SP_RE, xml, re.S)):
+            for pi, p in enumerate(_pptx_paras(m.group(0))):
+                if p.strip():
+                    out.append({"ref": f"slide{n}!sp[{si}].p{pi}", "text": p})
+        for tbl_i, (_pos, seg) in enumerate(_pptx_table_segs(xml)):
+            for ri, tr in enumerate(re.finditer(TR_RE, seg, re.S)):
+                for ci, tc in enumerate(re.finditer(TC_RE, tr.group(0), re.S)):
+                    txt = "\n".join(p for p in _pptx_paras(tc.group(0)) if p.strip())
+                    if txt.strip():
+                        out.append({"ref": f"slide{n}!tbl{tbl_i}.r{ri}.c{ci}", "text": txt})
+    return out
+
+
+def pptx_text_diff(old: str, new: str) -> list[dict]:
+    """段落级差异（`backfill-md` 用；按 ref 对齐，不改 `diff()` 的既有行为）。"""
+    a = {it["ref"]: it["text"] for it in pptx_text_items(old)}
+    b = {it["ref"]: it["text"] for it in pptx_text_items(new)}
+    changes = []
+    for ref in sorted(set(a) | set(b)):
+        va, vb = a.get(ref), b.get(ref)
+        if va != vb:
+            changes.append({"ref": ref, "old": va, "new": vb})
+    return changes
+
+
 # ---------- 渲染校验（Office 自证） ----------
 
 # 实测通过（PowerPoint for Mac 16.112.4）：`open` **不返回对象**，必须取 `active presentation`。
@@ -2366,8 +2681,7 @@ def lint(path: str, tol: int = 2, overlap: bool = False, text_check: bool = True
     pw, ph = page_size(data)
     slides, n_err, n_warn = [], 0, 0
 
-    for name in sorted((i.filename for i in infos if SLIDE_RE.match(i.filename)),
-                       key=lambda n: int(SLIDE_RE.match(n).group(1))):
+    for name in _pptx_slide_names(infos):
         n = int(SLIDE_RE.match(name).group(1))
         xml = data[name].decode("utf-8")
         errors, warnings, geo = [], [], []
@@ -2835,6 +3149,57 @@ def _flag(args: list[str], name: str) -> bool:
     return name in args
 
 
+def _opt_val(rest: list[str], name: str, default: str | None = None) -> str | None:
+    """取选项值。**缺值**（`--out --template x`）返回 default，不把下一个 flag 当值。"""
+    if name in rest:
+        i = rest.index(name)
+        if i + 1 < len(rest) and not rest[i + 1].startswith("--"):
+            return rest[i + 1]
+    for a in rest:
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return default
+
+
+def _positionals(rest: list[str], valued: tuple[str, ...]) -> list[str]:
+    """取位置参数（跳过 `--opt val` 与 `--opt=val` 两种写法的选项值）。"""
+    out: list[str] = []
+    skip = False
+    for a in rest:
+        if skip:
+            skip = False
+            continue
+        if a in valued:
+            skip = True
+            continue
+        if a.startswith("--"):
+            continue
+        out.append(a)
+    return out
+
+
+def _missing_opt_value(rest: list[str], names: tuple[str, ...]) -> str | None:
+    """检查 `--opt` 后缺值（末尾或紧跟另一选项）的写法——缺值不静默回落默认值。"""
+    for name in names:
+        if name in rest:
+            i = rest.index(name)
+            if i + 1 >= len(rest) or rest[i + 1].startswith("--"):
+                return f"选项缺值：{name}"
+    return None
+
+
+def _write_text(path: str, text: str) -> None:
+    """UTF-8 原子写：临时件 → `os.replace`（失败清临时件）。"""
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def _print(payload: dict | list, ctx: Context, human) -> None:
     if ctx.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -2863,6 +3228,203 @@ def _dump_human(d: dict) -> None:
         if rows:
             print(f"slide{s['slide']}")
             print("\n".join(rows))
+
+
+# ---------- 逆推 md 的公共入口（to-md／backfill-md 三域通用） ----------
+
+def _emit_md(md: str, out: str | None, dry_run: bool = False) -> None:
+    """`to-md` 输出：`--out` 写文件（`--dry-run` 只预演），否则打 stdout。"""
+    if out:
+        if dry_run:
+            print(f"[dry-run] 将写：{out}")
+            return
+        _write_text(out, md)
+        print(f"已写：{out}")
+    else:
+        sys.stdout.write(md)
+
+
+def _diff_human(changes: list[dict], empty: str) -> str:
+    return "\n".join(f"{c['ref']}\n  旧: {c['old']}\n  新: {c['new']}"
+                     for c in changes) or empty
+
+
+def _parse_slides(spec: str) -> list[int] | None:
+    """`1,3-5` → 去重升序页码；格式非法返回 None。"""
+    s = (spec or "").strip()
+    if not s:
+        return None
+    out: set[int] = set()
+    for part in s.split(","):
+        part = part.strip()
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+        if not m:
+            return None
+        a = int(m.group(1))
+        b = int(m.group(2)) if m.group(2) else a
+        if a < 1 or b < a:
+            return None
+        out.update(range(a, b + 1))
+    return sorted(out)
+
+
+def _md_diff_changes(domain: str, base: str, edited: str) -> list[dict]:
+    if domain == "pptx":
+        return pptx_text_diff(base, edited)
+    if domain == "docx":
+        return docx_diff(base, edited)
+    if domain == "xlsx":
+        return xlsx_diff(base, edited)
+    raise ValueError(f"未知域：{domain}")
+
+
+def backfill_md(domain: str, source_md: str, base: str, edited: str,
+                *, out: str | None = None, apply: bool = False,
+                dry_run: bool = False) -> dict:
+    """按 `base`→`edited` 的差异把 exact-match 改动回填 md 源（默认**只报告不写**）。"""
+    if not os.path.isfile(source_md):
+        raise RuntimeError(f"文件不存在：{source_md}")
+    changes = _md_diff_changes(domain, base, edited)
+    with open(source_md, encoding="utf-8") as fh:
+        text = fh.read()
+
+    applied: list[dict] = []
+    unmatched: list[dict] = []
+    ambiguous: list[dict] = []
+    manual: list[dict] = []
+
+    pairs: dict[tuple[str, str], dict] = {}
+    for ch in changes:
+        old, new = ch.get("old"), ch.get("new")
+        if old == new:
+            continue
+        if old in (None, "") or new in (None, ""):
+            manual.append({"ref": ch["ref"], "old": old, "new": new})
+            continue
+        key = (old, new)
+        if key not in pairs:
+            pairs[key] = {"ref": ch["ref"], "old": old, "new": new}
+
+    by_old: dict[str, set[str]] = {}
+    for old, new in pairs:
+        by_old.setdefault(old, set()).add(new)
+
+    cands: list[dict] = []
+    for old, news in by_old.items():
+        if len(news) > 1:
+            for new in sorted(news):
+                ambiguous.append({"ref": pairs[(old, new)]["ref"], "old": old, "new": new,
+                                  "count": text.count(old),
+                                  "reason": "同一旧文本对应多个新文本"})
+            continue
+        new = next(iter(news))
+        ref = pairs[(old, new)]["ref"]
+        cnt = text.count(old)
+        if cnt == 0:
+            unmatched.append({"ref": ref, "old": old, "new": new})
+        elif cnt > 1:
+            ambiguous.append({"ref": ref, "old": old, "new": new, "count": cnt})
+        else:
+            pos = text.find(old)
+            cands.append({"ref": ref, "old": old, "new": new,
+                          "pos": pos, "end": pos + len(old)})
+
+    keep: list[dict] = []
+    for c in cands:
+        if any(not (c["end"] <= k["pos"] or c["pos"] >= k["end"])
+               for k in cands if k is not c):
+            ambiguous.append({"ref": c["ref"], "old": c["old"], "new": c["new"],
+                              "count": 1, "reason": "替换位置重叠"})
+        else:
+            keep.append(c)
+    keep.sort(key=lambda x: x["pos"])
+    new_text = text
+    for c in reversed(keep):
+        new_text = new_text[:c["pos"]] + c["new"] + new_text[c["end"]:]
+    applied.extend({"ref": c["ref"], "old": c["old"], "new": c["new"]} for c in keep)
+
+    written = False
+    backup = None
+    if apply and not dry_run:
+        backup = os.path.splitext(source_md)[0] + ".bak.md"
+        _write_text(backup, text)
+        _write_text(source_md, new_text)
+        written = True
+    elif out and not dry_run:
+        _write_text(out, new_text)
+        written = True
+    mode = "apply" if apply else ("out" if out else "report")
+    return {"source": source_md, "applied": applied, "unmatched": unmatched,
+            "ambiguous": ambiguous, "manual": manual,
+            "write_mode": mode, "written": written,
+            "out": out if (out and not apply) else None,
+            "backup": backup}
+
+
+def _brief_text(s, width: int = 80) -> str:
+    if s is None:
+        return "null"
+    s = str(s).replace("\n", "\\n")
+    return s if len(s) <= width else s[:width] + "…"
+
+
+def _backfill_cmd(domain: str, rest: list[str], ctx: Context) -> int:
+    """`<域> backfill-md <source.md> --base <旧> --edited <新> [--out <md>|--apply]` 公共实现。"""
+    if _flag(rest, "-h") or _flag(rest, "--help"):
+        print(DOCX_USAGE if domain == "docx" else USAGE)
+        return 0
+    err = _missing_opt_value(rest, ("--base", "--edited", "--out"))
+    if err:
+        print(err, file=sys.stderr)
+        return 2
+    pos = _positionals(rest, ("--base", "--edited", "--out"))
+    if len(pos) != 1:
+        print(f"用法：office-docs {domain} backfill-md <source.md> --base <旧文件> "
+              f"--edited <新文件> [--out <md>] [--apply]", file=sys.stderr)
+        return 2
+    source = pos[0]
+    base, edited = _opt_val(rest, "--base"), _opt_val(rest, "--edited")
+    out = _opt_val(rest, "--out")
+    apply = _flag(rest, "--apply")
+    if not base or not edited:
+        print("错误：backfill-md 需要 --base <旧文件> 与 --edited <新文件>", file=sys.stderr)
+        return 2
+    if apply and out:
+        print("错误：--apply 与 --out 互斥（原地写用 --apply，另存用 --out）", file=sys.stderr)
+        return 2
+    if out and os.path.abspath(out) == os.path.abspath(source):
+        print("错误：--out 不能与源文件同路径（就地写用 --apply）", file=sys.stderr)
+        return 2
+    try:
+        res = backfill_md(domain, source, base, edited, out=out, apply=apply,
+                          dry_run=ctx.dry_run)
+    except (RuntimeError, OSError, ValueError, zipfile.BadZipFile, ET.ParseError,
+            PptxError, XlsxError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+    if ctx.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    print(f"已回填 {len(res['applied'])} 项；未命中 {len(res['unmatched'])}；"
+          f"歧义 {len(res['ambiguous'])}；需人工 {len(res['manual'])}")
+    labels = (("applied", "回填"), ("unmatched", "未命中"),
+              ("ambiguous", "歧义"), ("manual", "需人工"))
+    for bucket, label in labels:
+        for it in res[bucket]:
+            extra = ""
+            if it.get("reason"):
+                extra = f"（{it['reason']}）"
+            elif "count" in it:
+                extra = f"（出现 {it['count']} 次）"
+            print(f"  [{label}] {it['ref']}{extra}\n"
+                  f"    旧: {_brief_text(it.get('old'))}\n"
+                  f"    新: {_brief_text(it.get('new'))}")
+    if res["written"]:
+        if res["write_mode"] == "apply":
+            print(f"已写：{res['source']}（备份 {res['backup']}）")
+        else:
+            print(f"已写：{res['out']}")
+    return 0
 
 
 def pptx_main(args: list[str], ctx: Context) -> int:
@@ -2916,9 +3478,39 @@ def pptx_main(args: list[str], ctx: Context) -> int:
             print(USAGE)
             return 2
         changes = diff(rest[0], rest[1])
-        _print(changes, ctx, lambda: print("\n".join(
-            f"{c['ref']}\n  旧: {c['old']}\n  新: {c['new']}" for c in changes) or "（无文字差异）"))
+        _print(changes, ctx, lambda: print(_diff_human(changes, "（无文字差异）")))
         return 0
+
+    if cmd == "to-md":
+        if _flag(rest, "-h") or _flag(rest, "--help"):
+            print(USAGE)
+            return 0
+        err = _missing_opt_value(rest, ("--out", "--slides"))
+        if err:
+            print(err, file=sys.stderr)
+            return 2
+        pos = _positionals(rest, ("--out", "--slides"))
+        if len(pos) != 1:
+            print("缺源文件：office-docs pptx to-md <file.pptx> [--out <md>] "
+                  "[--slides 1,3-5] [--no-notes]", file=sys.stderr)
+            return 2
+        slides = None
+        spec = _opt_val(rest, "--slides")
+        if spec is not None:
+            slides = _parse_slides(spec)
+            if slides is None:
+                print(f"错误：--slides 格式非法：{spec!r}（示例 1,3-5）", file=sys.stderr)
+                return 2
+        try:
+            md = pptx_to_md(pos[0], slides=slides, notes=not _flag(rest, "--no-notes"))
+            _emit_md(md, _opt_val(rest, "--out"), ctx.dry_run)
+        except (PptxError, OSError, zipfile.BadZipFile, ET.ParseError) as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    if cmd == "backfill-md":
+        return _backfill_cmd("pptx", rest, ctx)
 
     if cmd == "add-slide":
         if not rest:
@@ -3511,6 +4103,51 @@ def xlsx_main(args: list[str], ctx: Context) -> int:
             f"{res['bytes']} 字节  {res['sheets']} 个工作表  "
             f"← {os.path.basename(src)} 第 {t['index']} 个表格"))
         return 0
+    if cmd == "to-md":
+        if _flag(rest, "-h") or _flag(rest, "--help"):
+            print(USAGE)
+            return 0
+        err = _missing_opt_value(rest, ("--out", "--sheet", "--index", "--range"))
+        if err:
+            print(err, file=sys.stderr)
+            return 2
+        pos = _positionals(rest, ("--out", "--sheet", "--index", "--range"))
+        if len(pos) != 1:
+            print("缺源文件：office-docs xlsx to-md <file.xlsx> [--out <md>] "
+                  "[--sheet <名>|--index N] [--range A1:H97] [--no-meta]", file=sys.stderr)
+            return 2
+        idx = _opt_val(rest, "--index")
+        try:
+            index = int(idx) if idx is not None else None
+        except ValueError:
+            print(f"错误：--index 需为整数（收到 {idx!r}）", file=sys.stderr)
+            return 2
+        try:
+            md = xlsx_to_md(pos[0], sheet=_opt_val(rest, "--sheet"), index=index,
+                            range_ref=_opt_val(rest, "--range"),
+                            meta=not _flag(rest, "--no-meta"))
+            _emit_md(md, _opt_val(rest, "--out"), ctx.dry_run)
+        except (XlsxError, OSError, zipfile.BadZipFile, ET.ParseError) as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 2
+        return 0
+    if cmd == "diff":
+        if _flag(rest, "-h") or _flag(rest, "--help"):
+            print(USAGE)
+            return 0
+        pos = _positionals(rest, ())
+        if len(pos) < 2:
+            print(USAGE)
+            return 2
+        try:
+            changes = xlsx_diff(pos[0], pos[1])
+        except (XlsxError, OSError, zipfile.BadZipFile, ET.ParseError) as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 2
+        _print(changes, ctx, lambda: print(_diff_human(changes, "（无单元格差异）")))
+        return 0
+    if cmd == "backfill-md":
+        return _backfill_cmd("xlsx", rest, ctx)
     print(f"未知子命令 {cmd}\n\n{USAGE}")
     return 2
 
@@ -4711,6 +5348,123 @@ def render_figure(src: Path, out: Path, *, width: int = 1600, scale: float = 2,
     return out
 
 
+# ==== 逆推 md（to-md）与文字级差异（diff／backfill-md 用） ====
+
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _docx_para_text(p: ET.Element) -> str:
+    """段落文字：`w:t` 拼接；`w:tab` → `\\t`；`w:br`/`w:cr` → `\\n`（`w:delText` 自然跳过）。"""
+    parts: list[str] = []
+    for r in p.iter(_W_NS + "r"):
+        for ch in r:
+            if ch.tag == _W_NS + "t":
+                parts.append(ch.text or "")
+            elif ch.tag == _W_NS + "tab":
+                parts.append("\t")
+            elif ch.tag in (_W_NS + "br", _W_NS + "cr"):
+                parts.append("\n")
+    return "".join(parts)
+
+
+def _docx_body_blocks(body: ET.Element):
+    """按文档顺序产出 `("p", 段落)` 与 `("tbl", 表格)`（展开 `w:sdt` 容器）。"""
+    def walk(container):
+        for ch in container:
+            if ch.tag == _W_NS + "p":
+                yield ("p", ch)
+            elif ch.tag == _W_NS + "tbl":
+                yield ("tbl", ch)
+            elif ch.tag == _W_NS + "sdt":
+                content = ch.find(_W_NS + "sdtContent")
+                if content is not None:
+                    yield from walk(content)
+    yield from walk(body)
+
+
+def _docx_open(path: str) -> ET.Element:
+    """读 `word/document.xml` 的根；非 docx 前置校验并给出中文错误。"""
+    if not os.path.isfile(path):
+        raise RuntimeError(f"文件不存在：{path}")
+    if not zipfile.is_zipfile(path):
+        raise RuntimeError(f"不是合法的 docx（zip 校验失败）：{path}")
+    with zipfile.ZipFile(path) as z:
+        if "word/document.xml" not in z.namelist():
+            raise RuntimeError(f"不是合法的 docx（缺 word/document.xml）：{path}")
+        return ET.fromstring(z.read("word/document.xml"))
+
+
+def docx_text_items(path: str) -> list[dict]:
+    """docx 文字级文本项：正文段落 `docx!p[i]`（非空段顺序编号）＋表格单元格
+    `docx!tbl{t}.r{r}.c{c}`（表内段落**不**重复计入正文序列）。"""
+    root = _docx_open(path)
+    body = root.find(_W_NS + "body")
+    items: list[dict] = []
+    if body is None:
+        return items
+    pi = ti = 0
+    for kind, el in _docx_body_blocks(body):
+        if kind == "p":
+            txt = _docx_para_text(el)
+            if txt.strip():
+                items.append({"ref": f"docx!p[{pi}]", "text": txt})
+                pi += 1
+            continue
+        for ri, tr in enumerate(el.findall(_W_NS + "tr")):
+            for ci, tc in enumerate(tr.findall(_W_NS + "tc")):
+                paras = [_docx_para_text(p) for p in tc.findall(_W_NS + "p")]
+                txt = "\n".join(p for p in paras if p.strip())
+                if txt.strip():
+                    items.append({"ref": f"docx!tbl{ti}.r{ri}.c{ci}", "text": txt})
+        ti += 1
+    return items
+
+
+def docx_diff(old: str, new: str) -> list[dict]:
+    """两份 docx 的文字级差异（`SequenceMatcher` 对齐；`{ref, old, new}`）。"""
+    a, b = docx_text_items(old), docx_text_items(new)
+    sm = difflib.SequenceMatcher(None, [x["text"] for x in a], [x["text"] for x in b],
+                                 autojunk=False)
+    changes: list[dict] = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "delete":
+            changes.extend({"ref": it["ref"], "old": it["text"], "new": None}
+                           for it in a[i1:i2])
+        elif tag == "insert":
+            changes.extend({"ref": it["ref"], "old": None, "new": it["text"]}
+                           for it in b[j1:j2])
+        else:                                       # replace：逐位配对，多出的一侧补增/删
+            for k in range(max(i2 - i1, j2 - j1)):
+                oa = a[i1 + k] if i1 + k < i2 else None
+                nb = b[j1 + k] if j1 + k < j2 else None
+                if oa is not None and nb is not None:
+                    changes.append({"ref": nb["ref"], "old": oa["text"], "new": nb["text"]})
+                elif oa is not None:
+                    changes.append({"ref": oa["ref"], "old": oa["text"], "new": None})
+                else:
+                    changes.append({"ref": nb["ref"], "old": None, "new": nb["text"]})
+    return changes
+
+
+def docx_to_md(path: str, *, media_dir: str | None = None) -> str:
+    """docx → GFM Markdown（pandoc；`--media-dir` 透传 `--extract-media`，沿用 `_pandoc()`）。"""
+    _docx_open(path)                                # 前置校验（非 zip／缺部件先报错）
+    exe = _pandoc()
+    args = [exe, "-f", "docx", "-t", "gfm", "--wrap=none"]
+    if media_dir:
+        args.append(f"--extract-media={media_dir}")
+    args += ["--", path]
+    proc = subprocess.run(args, capture_output=True, text=True)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise RuntimeError(f"pandoc 转换失败：{detail[0] if detail else proc.returncode}")
+    lines = [ln.rstrip() for ln in proc.stdout.replace("\r\n", "\n").split("\n")]
+    text = "\n".join(lines).strip("\n")
+    return text + "\n"
+
+
 # ==== 入口 ================================================================
 
 DOCX_USAGE = """用法：
@@ -4727,51 +5481,17 @@ DOCX_USAGE = """用法：
   office-docs [--root DIR] docx tree check [--root <目录>]                校验两棵树目录镜像／.gitkeep／空 md 占位（缺/多即非 0）
   office-docs [--root DIR] docx figure <src.mmd> --out <X.png> [--width N] [--scale S] [--config <json>]
         mermaid 源 → PNG 插图（`mmdc`；兼容本机 Playwright Chromium 缓存；缺源码／缺工具即非 0）
+  office-docs docx to-md  <file.docx> [--out <md>] [--media-dir <目录>]
+        逆推 md（pandoc gfm；--media-dir 提取图片到目录并改写链接）
+  office-docs docx diff   <旧.docx> <新.docx> [--json]                    文字级差异（段落/表格单元格）
+  office-docs docx backfill-md <source.md> --base <旧.docx> --edited <新.docx> [--out <md>] [--apply] [--json]
+        按 diff 把 exact-match 改动回填 md 源（默认只报告不写；--apply 先留 <名>.bak.md；--dry-run 不写）
 
 配置（项目根 `.office-docs.toml` 的 `[docx]` 段；模板见 ../TEMPLATE.md）：
   template / skeleton / clean_rules / allowed_ips
   delivery_root / source_root / [docx.tree] / attachment_dirs / gitkeep
 缺省：template `.office-docs/docx-template.docx`；delivery_root `docs/delivery-docx`；source_root `docs/delivery-docx-md`
 依赖：pandoc（本机 CLI，render／init／build／verify）；mmdc（figure）。不需要 python-docx。"""
-
-
-def _dx_opt(rest: list[str], name: str, default: str | None = None) -> str | None:
-    """取选项值。**缺值**（`--out --template x`）返回 default，不把下一个 flag 当值。"""
-    if name in rest:
-        i = rest.index(name)
-        if i + 1 < len(rest) and not rest[i + 1].startswith("--"):
-            return rest[i + 1]
-    for a in rest:
-        if a.startswith(name + "="):
-            return a.split("=", 1)[1]
-    return default
-
-
-def _positionals(rest: list[str], valued: tuple[str, ...]) -> list[str]:
-    """取位置参数（跳过 `--opt val` 与 `--opt=val` 两种写法的选项值）。"""
-    out: list[str] = []
-    skip = False
-    for a in rest:
-        if skip:
-            skip = False
-            continue
-        if a in valued:
-            skip = True
-            continue
-        if a.startswith("--"):
-            continue
-        out.append(a)
-    return out
-
-
-def _missing_opt_value(rest: list[str], names: tuple[str, ...]) -> str | None:
-    """检查 `--opt` 后缺值（末尾或紧跟另一选项）的写法——缺值不静默回落默认值。"""
-    for name in names:
-        if name in rest:
-            i = rest.index(name)
-            if i + 1 >= len(rest) or rest[i + 1].startswith("--"):
-                return f"选项缺值：{name}"
-    return None
 
 
 def docx_main(args: list[str], ctx: Context) -> int:
@@ -4789,13 +5509,15 @@ def docx_main(args: list[str], ctx: Context) -> int:
         "verify": ("--root", "--template"),
         "check": ("--root",),
         "figure": ("--out", "--width", "--scale", "--theme", "--config"),
+        "to-md": ("--out", "--media-dir"),
+        "backfill-md": ("--base", "--edited", "--out"),
     }
     if cmd in valued and (err := _missing_opt_value(rest, valued[cmd])):
         print(err, file=sys.stderr)
         return 2
 
     if cmd == "init":
-        out = Path(_dx_opt(rest, "--out") or cs["template"])
+        out = Path(_opt_val(rest, "--out") or cs["template"])
         try:
             build_template(out)
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
@@ -4807,7 +5529,7 @@ def docx_main(args: list[str], ctx: Context) -> int:
         return 0
 
     if cmd == "render":
-        out = _dx_opt(rest, "--out")
+        out = _opt_val(rest, "--out")
         if not out:
             print("缺 --out：office-docs docx render <src.md> --out <X.docx>", file=sys.stderr)
             return 2
@@ -4818,12 +5540,12 @@ def docx_main(args: list[str], ctx: Context) -> int:
         if len(pos) > 1:
             print(f"只能渲染一个源文件，多余参数：{', '.join(pos[1:])}", file=sys.stderr)
             return 2
-        template = Path(_dx_opt(rest, "--template") or cs["template"])
+        template = Path(_opt_val(rest, "--template") or cs["template"])
         if not template.exists():
             print(f"模板不存在：{template}（先跑 `office-docs docx init`）", file=sys.stderr)
             return 2
         try:
-            _dx_render(Path(pos[0]), Path(out), template, _dx_opt(rest, "--title"))
+            _dx_render(Path(pos[0]), Path(out), template, _opt_val(rest, "--title"))
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             print(f"渲染失败：{exc}", file=sys.stderr)
             return 2
@@ -4831,12 +5553,12 @@ def docx_main(args: list[str], ctx: Context) -> int:
         return 0
 
     if cmd == "build":
-        root = Path(_dx_opt(rest, "--root") or CFG["root"])
-        only = _dx_opt(rest, "--only")
+        root = Path(_opt_val(rest, "--root") or CFG["root"])
+        only = _opt_val(rest, "--only")
         if only is not None and not only.strip():
             print("--only 不能为空（给 二级／三级／文档名 前缀，或省略以全部生成）", file=sys.stderr)
             return 2
-        template = Path(_dx_opt(rest, "--template") or cs["template"])
+        template = Path(_opt_val(rest, "--template") or cs["template"])
         if not template.exists():
             print(f"模板不存在：{template}（先跑 `office-docs docx init`）", file=sys.stderr)
             return 2
@@ -4867,8 +5589,8 @@ def docx_main(args: list[str], ctx: Context) -> int:
         return 0 if built == total and not failures and not bad else 1
 
     if cmd == "verify":
-        root = Path(_dx_opt(rest, "--root") or CFG["root"])
-        template = Path(_dx_opt(rest, "--template") or cs["template"])
+        root = Path(_opt_val(rest, "--root") or CFG["root"])
+        template = Path(_opt_val(rest, "--template") or cs["template"])
         if not template.exists():
             print(f"模板不存在：{template}（先跑 `office-docs docx init`）", file=sys.stderr)
             return 2
@@ -4890,7 +5612,7 @@ def docx_main(args: list[str], ctx: Context) -> int:
     if cmd == "check":
         json_mode = bool(getattr(ctx, "json", False))
         all_flag = "--all" in rest
-        root = Path(_dx_opt(rest, "--root") or CFG["root"])
+        root = Path(_opt_val(rest, "--root") or CFG["root"])
         pos = _positionals(rest, ("--root",))
         if all_flag and pos:
             print("`--all` 与位置路径不能同时使用", file=sys.stderr)
@@ -4953,7 +5675,7 @@ def docx_main(args: list[str], ctx: Context) -> int:
         return 0 if not bad else 1
 
     if cmd == "figure":
-        out = _dx_opt(rest, "--out")
+        out = _opt_val(rest, "--out")
         if not out:
             print("缺 --out：office-docs docx figure <src.mmd> --out <X.png>", file=sys.stderr)
             return 2
@@ -4965,21 +5687,54 @@ def docx_main(args: list[str], ctx: Context) -> int:
             print(f"只能渲染一个源文件，多余参数：{', '.join(pos[1:])}", file=sys.stderr)
             return 2
         try:
-            width = int(_dx_opt(rest, "--width") or "1600")
-            scale = float(_dx_opt(rest, "--scale") or "2")
+            width = int(_opt_val(rest, "--width") or "1600")
+            scale = float(_opt_val(rest, "--scale") or "2")
         except ValueError:
             print("--width／--scale 须为数字", file=sys.stderr)
             return 2
-        cfg = _dx_opt(rest, "--config")
+        cfg = _opt_val(rest, "--config")
         try:
             render_figure(Path(pos[0]), Path(out), width=width, scale=scale,
-                          theme=_dx_opt(rest, "--theme"),
+                          theme=_opt_val(rest, "--theme"),
                           config=Path(cfg) if cfg else None)
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             print(f"插图生成失败：{exc}", file=sys.stderr)
             return 2
         print(f"已生成：{out}")
         return 0
+
+    if cmd == "to-md":
+        pos = _positionals(rest, ("--out", "--media-dir"))
+        if len(pos) != 1:
+            print("缺源文件：office-docs docx to-md <file.docx> [--out <md>] "
+                  "[--media-dir <目录>]", file=sys.stderr)
+            return 2
+        try:
+            md = docx_to_md(pos[0], media_dir=_opt_val(rest, "--media-dir"))
+            _emit_md(md, _opt_val(rest, "--out"), ctx.dry_run)
+        except (RuntimeError, OSError, zipfile.BadZipFile, ET.ParseError) as exc:
+            print(f"转换失败：{exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    if cmd == "diff":
+        pos = _positionals(rest, ())
+        if len(pos) != 2:
+            print("用法：office-docs docx diff <旧.docx> <新.docx> [--json]", file=sys.stderr)
+            return 2
+        try:
+            changes = docx_diff(pos[0], pos[1])
+        except (RuntimeError, OSError, zipfile.BadZipFile, ET.ParseError) as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 2
+        if getattr(ctx, "json", False):
+            print(json.dumps(changes, ensure_ascii=False, indent=2))
+        else:
+            print(_diff_human(changes, "（无文字差异）"))
+        return 0
+
+    if cmd == "backfill-md":
+        return _backfill_cmd("docx", rest, ctx)
 
     if cmd == "tree":
         if not rest:
@@ -4989,7 +5744,7 @@ def docx_main(args: list[str], ctx: Context) -> int:
         if err := _missing_opt_value(trest, ("--root",)):
             print(err, file=sys.stderr)
             return 2
-        root = Path(_dx_opt(trest, "--root") or CFG["root"])
+        root = Path(_opt_val(trest, "--root") or CFG["root"])
         if sub == "build":
             try:
                 stats = build_tree(root)

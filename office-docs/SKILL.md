@@ -1,6 +1,6 @@
 ---
 name: office-docs
-description: 办公文档定点编辑与转换 — PPTX 文字/形状/表格/连线/图片精确改（只改目标条目、可 diff 回填），XLSX 读取与 md→xlsx，DOCX md→docx 渲染与出口自检/交付目录树；零 Python 依赖（docx 用本机 pandoc，figure 用 mmdc）
+description: 办公文档定点编辑与转换 — PPTX 文字/形状/表格/连线/图片精确改（只改目标条目、可 diff 回填），XLSX 读取与 md↔xlsx，DOCX md↔docx 渲染与出口自检/交付目录树；三域逆推 md 与差异回填（to-md／diff／backfill-md）；零 Python 依赖（docx 用本机 pandoc，figure 用 mmdc）
 user-invocable: true
 ---
 
@@ -15,6 +15,7 @@ user-invocable: true
 - **管「改内容」与「出文档」**：PPTX 的文字／形状／表格／连线／图片、增删页与行列、z-order；XLSX 的读取与 md 表格导入；DOCX 的 md→docx 渲染、出口自检、交付目录树与批量构建校验。
 - **不管「做版式」**：字号／配色／布局的**设计**归人（WPS／PowerPoint）；本 skill 只做可控的定点编辑。
 - **不管「内容清洗」**：哪些词不该出现在出口文件属**出口层治理**（`llm-wiki clean` 的规则集）；`docx check` 只是**读取项目配置的规则集**做门禁，可另配 `clean_rules`。
+- **逆推 md 只到内容层**：`to-md` 只取文字与表结构（pptx：形状段落／表格／讲稿备注；docx：pandoc gfm；xlsx：单元格文本与表结构），**不还原**颜色、字体、坐标、形状、图表、批注／修订；`backfill-md` 只做 exact-match 回填（命中恰好 1 次才改），不做双向同步或冲突合并。
 - **零 Python 依赖**：PPTX／XLSX 直接操作 OOXML zip；DOCX 的出口自检／目录树操作 OOXML zip，渲染链调用本机 `pandoc`；**不引** `python-pptx`／`openpyxl`／`python-docx`。外部工具仅在：`pptx check --render` 可选调用本机 PowerPoint；`docx render/build/verify/init` 调用本机 `pandoc`；`docx figure` 调用 `mmdc`。
 - **零项目路径假设**：本文件不出现任何具体项目路径；项目取值走 `AGENTS.md` 声明段 ＋ 项目根 `.office-docs.toml`。
 
@@ -54,6 +55,8 @@ user-invocable: true
 | `pptx find <f> <文本>` | 按文本找 ref |
 | `pptx set <f> --at <ref> --text <t>` | 定点替换文字；`--run N`／`--merge` 处理多 run |
 | `pptx diff <旧> <新>` | 文字级差异（回填 md 用） |
+| `pptx to-md <f>` | 逆推 Markdown（形状段落／表格／讲稿备注） |
+| `pptx\|docx\|xlsx backfill-md <md> --base <旧> --edited <新>` | 按对应域 diff 把 exact-match 改动回填 md 源（默认只报告；原地写留 `<名>.bak.md`） |
 | `pptx del-shape/move-shape/copy-shape/resize/reorder` | 形状／表格的删、移、克隆（可跨页）、改尺寸、调 z-order |
 | `pptx add-shape/add-connector` | 从零画方框与连线（`straight/elbow/curve`、可带箭头） |
 | `pptx add-slide/del-slide` | 增删页（同步维护 `sldIdLst`／分节／rels／Content_Types） |
@@ -67,6 +70,8 @@ user-invocable: true
 | `pptx text-fit` | **中文文本宽度估算**：折行数与所需高度；给 `--height` 反算最大字号，`--apply` 把字号压到放得下（只降不升） |
 | `xlsx dump <f>` | 工作表结构（值＋样式摘要＋合并＋行列尺寸） |
 | `xlsx from-md <md> --out <xlsx> [--append]` | md 管道表格 → xlsx（表头加粗＋冻结首行；`--append` 向已有文件追加工作表，表头须与首表一致） |
+| `xlsx to-md <f>` | 逆推 Markdown（逐 sheet 管道表，首行表头） |
+| `xlsx diff <旧> <新>` | 单元格级差异（`{ref,old,new}`；增删 sheet 单条哨兵） |
 | `docx init [--out <f>]` | 生成/重建接口文档模板 docx（pandoc 默认 reference 打补丁） |
 | `docx render <src.md> --out <X.docx>` | md → docx：静态目录（`<!-- TOC -->`）、页眉标题、表格列宽自适应、本地插图 |
 | `docx check <docx\|目录>... / --all` | 出口自检：内部编号／AI 字样／外链（含 rels）／IP／内部路径／XML 良构／重复 styleId／核心属性时间 |
@@ -74,6 +79,8 @@ user-invocable: true
 | `docx verify` | 校验交付目录 Word 与 md 真源一致（缺／过期／占位／多余／出口自检） |
 | `docx tree build\|check` | 交付目录树与 md 真源影子目录：幂等建树／镜像校验（含 `.gitkeep` 与附件子目录白名单） |
 | `docx figure <src.mmd> --out <X.png>` | mermaid 源 → PNG 插图（`mmdc`；兼容本机 Playwright Chromium） |
+| `docx to-md <f>` | 逆推 Markdown（pandoc gfm，可提取图片） |
+| `docx diff <旧> <新>` | 文字级差异（段落／表格单元格；`{ref,old,new}`） |
 
 > **旗标以 `office-docs <域> --help` 为准**——本表只给命令面与作用，**不复述旗标**（逐条罗列必与实现漂移）。
 > `docx` 域的取值（模板、清洗规则集、IP 白名单、交付目录树）走 `.office-docs.toml` 的 `[docx]` 段，模板见 [`TEMPLATE.md`](TEMPLATE.md)。

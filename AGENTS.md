@@ -28,7 +28,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 | agent-pipeline | `agent-pipeline.md` | `agent-pipeline/` | 跨 agent 工作流水线编排 — 七环闸门/中途接入/多计划串行与上下文卫生/无人值守托管 |
 | llm-wiki | `llm-wiki.md` | `llm-wiki/` | 知识库体系与文档站工具链 — 三层模型/目录四理念/落库分流/lint·drift·nav CLI |
 | md-bundle | `md-bundle.md` | `md-bundle/` | Markdown 交付包工具链 — md 目录打包为 UTF-8 zip、离线 VitePress 站点、产物校验（编码/属性/断链） |
-| office-docs | `office-docs.md` | `office-docs/` | 办公文档定点编辑与转换 — PPTX 文字/形状/表格/连线/图片精确改 · XLSX 读取与 md→xlsx · DOCX md→docx 渲染/出口自检/交付目录树 · 只读模板基线 |
+| office-docs | `office-docs.md` | `office-docs/` | 办公文档定点编辑与转换 — PPTX 文字/形状/表格/连线/图片精确改 · XLSX 读取与 md↔xlsx · DOCX md↔docx 渲染/出口自检/交付目录树 · 三域逆推 md 与差异回填 · 只读模板基线 |
 | mysql-cli | `mysql-cli.md` | `mysql-cli/` | MySQL 访问与管理 — 连库/查询/脚本/表清单/采样/备份/批量导入（INSERT→DDL）/Flyway checksum 自检 |
 | redis-cli | `redis-cli.md` | `redis-cli/` | Redis 访问 — 连通探测 · 任意命令透传 · 键枚举 |
 | svc-ops | `svc-ops.md` | `svc-ops/` | 服务生命周期编排 — 服务表驱动 start/stop/restart/status/health · PID/日志/就绪/端口回收 |
