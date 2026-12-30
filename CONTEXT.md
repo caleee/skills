@@ -34,10 +34,12 @@
 | **三层模型** | 源层（不可变素材，人策展）／编译层（LLM 维护的结论）／出口层（对外成品，人签发）；**跨层不直连** | 三段式（泛称） |
 | **目录四理念（P1–P4）** | P1 目录预算 ≤24 · P2 增长轴被有界轴包夹 · P3 分组轴真实语义化 · P4 结构即导航 | — |
 | **落库分流** | 五类性质各归唯一落点：决策／范围／机制／时间线／环境事实，禁重复记 | 分类存储（泛称） |
+| **ext-repo-guard（外部参考仓只读治理）** | 管**外部只读参考仓**的 skill：整棵树去写权限锁定／按清单精确解锁／钉生产分支／更新／修剪／可写副本（`cli/ext-repo-guard`）。**判据来自 skill，取值来自 `.ext-repo-guard.toml`** | 外部仓治理（泛称） |
+| **nested-repos（大小仓双轨）** | 管大仓内嵌可写小仓的 skill：双轨模型／初始化六步／提交确认／快照绑定（`cli/nested-repos snapshot`，取值 `.nested-repos.toml`） | 嵌套仓管理（泛称） |
 | **`.llm-wiki.toml`** | 项目根的**机器可读**配置（端口/目录/预算/drift watch）；与 `AGENTS.md` 的 `## 知识库`（自然语言）声明段配套 | — |
-| **office-docs（办公文档）** | 管办公文档**内容轴**的 skill：PPTX 零依赖定点编辑（只改目标字节、可 diff 回填）／XLSX 读取与 md→xlsx。**判据来自 skill，基线取值来自项目 `## 办公文档` 声明段 ＋ `.office-docs.toml`** | 汇报材料编辑（泛称） |
+| **office-docs（办公文档）** | 管办公文档**内容轴**的 skill：PPTX 零依赖定点编辑（只改目标字节、可 diff 回填）／XLSX 读取与 md→xlsx／DOCX md→docx 渲染与出口自检、交付目录树（`office-docs docx …`）。**判据来自 skill，基线取值来自项目 `## 办公文档` 声明段 ＋ `.office-docs.toml`** | 汇报材料编辑（泛称） |
 | **ref（office-docs 寻址）** | PPTX 内定位单元的坐标语法（`slide2!sp[3]`／`slide2!tbl0.r1.c2`／`.p0`）；序号与 `dump` 一致，坐标一律 pt | 位置引用（易与行号混） |
-| **`.office-docs.toml`** | 项目根的**机器可读**配置（只读模板基线目录）；与 `AGENTS.md` 的 `## 办公文档`（自然语言）声明段配套 | — |
+| **`.office-docs.toml`** | 项目根的**机器可读**配置（`[baseline]` 只读模板基线目录；`[docx]` 模板/清洗规则集/IP 白名单/交付目录树）；与 `AGENTS.md` 的 `## 办公文档`（自然语言）声明段配套 | — |
 | **mysql-cli（数据库访问）** | 管**数据库访问与搬运**的 skill：连通探测／查询／脚本／表清单／采样／备份／批量导入（INSERT→DDL）／Flyway checksum 自检。**判据来自 skill，连接取值来自项目 `## 数据库` 声明段 ＋ `.mysql-cli.toml`** | DB 工具（泛称） |
 | **redis-cli（缓存访问）** | 管 **Redis 访问**的 skill：连通探测／任意命令透传／键枚举。**判据来自 skill，连接取值来自项目 `## 缓存` 声明段 ＋ `.redis-cli.toml`** | 缓存工具（泛称） |
 | **svc-ops（服务编排）** | 管**本地服务生命周期**的 skill：服务表驱动的 start/stop/restart/status/health；PID/日志落盘、等就绪、端口**只回收监听者**。**判据来自 skill，服务表来自项目 `## 本地服务` 声明段 ＋ `.svc-ops.toml`** | 进程管理（泛称） |
@@ -51,7 +53,7 @@
 ## 边界与引用
 
 - **正文归属**：判据只在各 skill 的 `SKILL.md`（单一真源）；本仓文档**不复述判据**，只写取值与指针。历史两次踩坑都是复述：全局路由行内联阈值（`MT-145`）、本仓 `## Plan 约束` 内联 plan-persist 的阈值与骨架（2026-09-30 已收拢为指针）。
-- **声明段**：项目 `AGENTS.md` 只写声明段——`## 架构`（architecture-guide：风格/层/依赖规则/禁止依赖，模板见 `architecture-guide/TEMPLATE.md`）、`## 工作流水线`（agent-pipeline：落点/命令/红线，模板见 `agent-pipeline/TEMPLATE.md`）与 `## 知识库`（llm-wiki：知识库取值，模板见 `llm-wiki/TEMPLATE.md`）、`## 办公文档`（office-docs：基线取值，模板见 `office-docs/TEMPLATE.md`）、`## 数据库`（mysql-cli：连接取值，模板见 `mysql-cli/TEMPLATE.md`）、`## 缓存`（redis-cli：连接取值，模板见 `redis-cli/TEMPLATE.md`）、`## 本地服务`（svc-ops：服务表，模板见 `svc-ops/TEMPLATE.md`）、`## 接口调试`（http-probe：base_url/鉴权，模板见 `http-probe/TEMPLATE.md`）；机器可读值写 `.llm-wiki.toml`／`.office-docs.toml`／`.mysql-cli.toml`／`.redis-cli.toml`／`.svc-ops.toml`／`.http-probe.toml`／`.architecture-guide.toml`。
+- **声明段**：项目 `AGENTS.md` 只写声明段——`## 架构`（architecture-guide：风格/层/依赖规则/禁止依赖，模板见 `architecture-guide/TEMPLATE.md`）、`## 工作流水线`（agent-pipeline：落点/命令/红线，模板见 `agent-pipeline/TEMPLATE.md`）与 `## 知识库`（llm-wiki：知识库取值，模板见 `llm-wiki/TEMPLATE.md`）、`## 办公文档`（office-docs：基线取值，模板见 `office-docs/TEMPLATE.md`）、`## 数据库`（mysql-cli：连接取值，模板见 `mysql-cli/TEMPLATE.md`）、`## 缓存`（redis-cli：连接取值，模板见 `redis-cli/TEMPLATE.md`）、`## 本地服务`（svc-ops：服务表，模板见 `svc-ops/TEMPLATE.md`）、`## 接口调试`（http-probe：base_url/鉴权，模板见 `http-probe/TEMPLATE.md`）；机器可读值写 `.llm-wiki.toml`／`.office-docs.toml`／`.mysql-cli.toml`／`.redis-cli.toml`／`.svc-ops.toml`／`.http-probe.toml`／`.ext-repo-guard.toml`／`.nested-repos.toml`／`.architecture-guide.toml`。
 - **本仓取值**：见根 `AGENTS.md` 的 `## 工作流水线` 段。
 
 ## 采纳

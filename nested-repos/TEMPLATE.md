@@ -47,9 +47,8 @@
 [snapshot]
 # 小仓相对大仓的路径列表（每项须是含 .git 的嵌套仓）
 repos = [
-  "multi-tenant/mt-platform-service",
-  "multi-tenant/mt-platform-web",
-  "multi-tenant/mt-org-service",
+  "services/<name-a>",
+  "services/<name-b>",
 ]
 ```
 

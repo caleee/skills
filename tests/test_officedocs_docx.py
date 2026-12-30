@@ -85,7 +85,8 @@ _TREE = {
 
 def _write_cfg(root: Path, *, tree: dict | None = None, clean_rules: str | None = None,
                allowed_ips: list[str] | None = None, attach: list[list[str]] | None = None,
-               template: str | None = None) -> None:
+               template: str | None = None,
+               internal_path_dirs: list[str] | None = None) -> None:
     """在临时项目根写 `.office-docs.toml` 的 `[docx]` 段并载入 CFG。"""
     lines = ["[docx]",
              f'delivery_root = "{_DELIVERY}"',
@@ -96,6 +97,8 @@ def _write_cfg(root: Path, *, tree: dict | None = None, clean_rules: str | None 
         lines.append(f'clean_rules = "{clean_rules}"')
     if allowed_ips:
         lines.append("allowed_ips = [" + ", ".join(f'"{x}"' for x in allowed_ips) + "]")
+    if internal_path_dirs:
+        lines.append("internal_path_dirs = [" + ", ".join(f'"{x}"' for x in internal_path_dirs) + "]")
     if attach:
         lines.append("attachment_dirs = [" + ", ".join(
             f'["{a}", "{b}"]' for a, b in attach) + "]")
@@ -197,6 +200,19 @@ class TestPureFunctions(_Tmp):
         self.assertEqual(od._doc_title("# 1 概述\n# 接入说明\n", "fallback"), "接入说明")
         self.assertEqual(od._doc_title("# 1 概述\n", "fallback"), "fallback")
 
+    def test_split_globals_only_steals_root_before_domain(self):
+        root, base, js, dr, rest = od._split_globals(
+            ["--root", "A", "--json", "docx", "build", "--root", "B", "--dry-run"])
+        self.assertEqual(root, "A")
+        self.assertIsNone(base)
+        self.assertTrue(js)
+        self.assertTrue(dr)
+        self.assertEqual(rest, ["docx", "build", "--root", "B"])
+        root2, _, _, _, rest2 = od._split_globals(
+            ["--root", "/x", "pptx", "dump", "f", "--json"])
+        self.assertEqual(root2, "/x")
+        self.assertEqual(rest2, ["pptx", "dump", "f"])
+
     def test_validate_markdown_requires_blank_line_before_heading(self):
         with self.assertRaises(RuntimeError) as cm:
             od.validate_markdown("正文段落\n## 1 标题\n")
@@ -268,7 +284,9 @@ class TestCheck(_Tmp):
     def setUp(self):
         super().setUp()
         _write_cfg(self.tmp, clean_rules="rules.json",
-                   allowed_ips=["10.16.72.111", "10.16.72.112", "10.16.72.113"])
+                   allowed_ips=["10.16.72.111", "10.16.72.112", "10.16.72.113"],
+                   internal_path_dirs=["docs", "tools", "multi-tenant", "function-platform",
+                                       "ext-repos", ".agents", ".tmp"])
 
     def test_check_detects_internal_id_next_to_chinese(self):
         findings = od._dx_check(_mkdocx(self.tmp / "x.docx", "见D-325与MT-261起的口径"))
@@ -474,6 +492,24 @@ class TestTree(_Tmp):
         hits = [f for f in od.check_tree(self.tmp) if f["check"] == "多余目录"]
         self.assertTrue(hits)
         self.assertEqual(hits[0]["hits"], [f"{_SOURCE}/10系统验收/10.源代码"])
+
+    def test_invalid_toml_fails_closed(self):
+        root = self.tmp / "bad-cfg"
+        root.mkdir()
+        (root / ".office-docs.toml").write_text("[docx\nbroken", encoding="utf-8")
+        rc, _, err = _run(od.main, ["--root", str(root), "docx", "tree", "check"])
+        self.assertEqual(rc, 2)
+        self.assertIn("配置不可读", err)
+
+    def test_main_per_command_root_override_keeps_project_config(self):
+        """`docx build --root <另一目录>`：树建到另一目录，配置仍取全局 `--root` 项目。"""
+        od.build_tree(self.tmp)
+        other = self.tmp / "other-root"
+        other.mkdir()
+        rc, _, err = _run(od.main, ["--root", str(self.tmp), "docx", "tree", "build",
+                                    "--root", str(other)])
+        self.assertEqual(rc, 0, err)
+        self.assertTrue((other / _DELIVERY / "00项目立项" / "01-立项材料").is_dir())
 
     def test_tree_requires_config(self):
         root = self.tmp / "empty-proj"

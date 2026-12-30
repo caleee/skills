@@ -12,8 +12,8 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 
 - **风格**：modular-monolith（单仓多包，**每个 skill 是一个独立发布单元**）
 - **依赖规则**：skill 间**禁止代码依赖**（各自可独立发布、自包含）；根支撑（`scripts/`、`tests/`、`install.sh`、`.github/`、`docs/`）可读取 skill；skill 发布包（`<name>.md` + `<name>/`）不得反向依赖仓根（`git archive` 打包边界保证）
-- **目录约定**：可执行入口放 `cli/<name>`（无扩展名 Python 单文件，8 个）或 `scripts/*.py|*.sh`（例外：`agent-doctor/scripts/doctor.sh`、`architecture-guide/scripts/arch_check.py`）
-- **已知取舍**（详见 `docs/adr/0009`）：大单文件 CLI（office-docs ≈3.5k 行、llm-wiki ≈1.3k 行）暂不拆分；测试以 CLI 公开面 + `SourceFileLoader` 直载并存；跨 skill 文档互引仅作路由/边界说明，不构成代码依赖；架构证据摘要入 `docs/architecture-guide/`，详版 pilot/评审报告留 `.agents/`（不入仓）
+- **目录约定**：可执行入口放 `cli/<name>`（无扩展名 Python 单文件，10 个）或 `scripts/*.py|*.sh`（例外：`agent-doctor/scripts/doctor.sh`、`architecture-guide/scripts/arch_check.py`）
+- **已知取舍**（详见 `docs/adr/0009`）：大单文件 CLI（office-docs ≈5k 行、llm-wiki ≈1.3k 行）暂不拆分；测试以 CLI 公开面 + `SourceFileLoader` 直载并存；跨 skill 文档互引仅作路由/边界说明，不构成代码依赖；架构证据摘要入 `docs/architecture-guide/`，详版 pilot/评审报告留 `.agents/`（不入仓）
 - **机器可读配置**：`.architecture-guide.toml`（`[modules]` 每 skill 一项、`allowed = []`；`[checks]` 三类 AST 检查关掉，由 `tests/` 清单/结构/索引同步测试代守）
 - **决策记录**：`docs/adr/`
 

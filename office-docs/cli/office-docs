@@ -59,7 +59,24 @@ def _find_root(start: Path | None = None) -> Path:
     return cur
 
 
-def _load_baseline(root: Path, cli_baseline: str | None) -> str | None:
+def _read_project_toml(root: Path) -> dict:
+    """读项目根 `.office-docs.toml`（一次解析，`[baseline]` 与 `[docx]` 共用）。
+
+    文件不存在 ⇒ `{}`；**存在但不可读／语法错必须报错**（fail-closed：不得静默退化成「无配置」
+    导致 `[docx]` 规则集／目录树门禁消失）。
+    """
+    f = root / ".office-docs.toml"
+    if not f.exists():
+        return {}
+    if tomllib is None:
+        raise RuntimeError(f"缺少 tomllib，无法读取 {f}")
+    try:
+        return tomllib.loads(f.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise RuntimeError(f"配置不可读 {f}：{exc}")
+
+
+def _load_baseline(root: Path, cli_baseline: str | None, data: dict | None = None) -> str | None:
     """解析只读基线目录 → 绝对路径；空串／`-` ＝ 不设护栏。
 
     取值优先级：`--baseline-dir` → `OFFICE_DOCS_BASELINE` → `.office-docs.toml` 的
@@ -67,9 +84,9 @@ def _load_baseline(root: Path, cli_baseline: str | None) -> str | None:
     """
     val = cli_baseline if cli_baseline is not None else os.environ.get("OFFICE_DOCS_BASELINE")
     if val is None:
-        f = root / ".office-docs.toml"
-        if f.exists() and tomllib is not None:
-            val = (tomllib.loads(f.read_text(encoding="utf-8")).get("baseline") or {}).get("dir")
+        if data is None:
+            data = _read_project_toml(root)
+        val = (data.get("baseline") or {}).get("dir")
     if val is None:
         val = DEFAULTS["baseline"]
     if not val or val == "-":
@@ -139,13 +156,15 @@ set 默认就地写回并备份 <名>.bak.pptx；多 run 段落须显式 --run N
 
 
 def _split_globals(argv: list[str]) -> tuple[str | None, str | None, bool, bool, list[str]]:
-    """抽走全局标志：`--root`/`--baseline-dir`（可前置）＋ `--json`/`--dry-run`（任意位置）。
+    """抽走全局标志：`--root`/`--baseline-dir`（仅**域前**）＋ `--json`/`--dry-run`（任意位置）。
 
     返回 `(root, baseline, json_mode, dry_run, 其余)`；其余原样交给域分派。
+    域（`pptx`/`xlsx`/`docx`）之后的 `--root` 留给域自行解析（如 `docx build --root <目录>` 是子命令级目录）。
     """
     root = baseline = None
     json_mode = dry_run = False
     out: list[str] = []
+    seen_domain = False
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -153,16 +172,18 @@ def _split_globals(argv: list[str]) -> tuple[str | None, str | None, bool, bool,
             json_mode = True
         elif a == "--dry-run":
             dry_run = True
-        elif a == "--root" and i + 1 < len(argv):
+        elif not seen_domain and a == "--root" and i + 1 < len(argv):
             root = argv[i + 1]; i += 1
-        elif a.startswith("--root="):
+        elif not seen_domain and a.startswith("--root="):
             root = a.split("=", 1)[1]
-        elif a == "--baseline-dir" and i + 1 < len(argv):
+        elif not seen_domain and a == "--baseline-dir" and i + 1 < len(argv):
             baseline = argv[i + 1]; i += 1
-        elif a.startswith("--baseline-dir="):
+        elif not seen_domain and a.startswith("--baseline-dir="):
             baseline = a.split("=", 1)[1]
         else:
             out.append(a)
+            if not a.startswith("-"):
+                seen_domain = True
         i += 1
     return root, baseline, json_mode, dry_run, out
 
@@ -177,8 +198,13 @@ def main(argv: list[str] | None = None) -> int:
         env = os.environ.get("OFFICE_DOCS_ROOT")
         root = Path(env).expanduser().resolve() if env else _find_root()
     CFG["root"] = root
-    CFG["baseline"] = _load_baseline(root, baseline_arg)
-    CFG["docx"] = _load_docx_config(root)
+    try:
+        proj = _read_project_toml(root)
+    except RuntimeError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+    CFG["baseline"] = _load_baseline(root, baseline_arg, proj)
+    CFG["docx"] = _load_docx_config(root, proj)
 
     ctx = Context(json_mode, dry_run)
     if not rest or rest[0] in ("-h", "--help"):
@@ -3491,18 +3517,13 @@ def xlsx_main(args: list[str], ctx: Context) -> int:
 
 
 # ==== docx 域：接口文档 docx 链（md→docx／出口自检／目录树／批量构建／mermaid 插图）====
-# 自 tenant `tzkit.docxcmd` 外置；项目取值见 `.office-docs.toml` 的 `[docx]` 段（模板见 ../TEMPLATE.md）。
+# 项目取值见 `.office-docs.toml` 的 `[docx]` 段（模板见 ../TEMPLATE.md）。
 
 
-def _load_docx_config(root: Path) -> dict:
+def _load_docx_config(root: Path, data: dict | None = None) -> dict:
     """读 `.office-docs.toml` 的 `[docx]` 段（缺省走内置默认；相对路径按项目根解析）。"""
-    f = root / ".office-docs.toml"
-    data: dict = {}
-    if f.exists() and tomllib is not None:
-        try:
-            data = tomllib.loads(f.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
-            data = {}
+    if data is None:
+        data = _read_project_toml(root)
     sec = data.get("docx") or {}
 
     def _path(val, default_rel: str | None) -> Path | None:
@@ -3526,6 +3547,7 @@ def _load_docx_config(root: Path) -> dict:
         "skeleton": _path(sec.get("skeleton"), None),
         "clean_rules": _path(sec.get("clean_rules"), None),
         "allowed_ips": frozenset(str(x) for x in (sec.get("allowed_ips") or [])),
+        "internal_path_dirs": [str(x) for x in (sec.get("internal_path_dirs") or [])],
         "delivery_root": str(sec.get("delivery_root") or "docs/delivery-docx"),
         "source_root": str(sec.get("source_root") or "docs/delivery-docx-md"),
         "tree": tree,
@@ -4020,16 +4042,16 @@ def validate_template(template: Path) -> None:
         with zipfile.ZipFile(template) as z:
             names = set(z.namelist())
             if "word/styles.xml" not in names or "word/header1.xml" not in names:
-                raise RuntimeError(f"模板缺少必需部件：{template}（先跑 `tz docx init`）")
+                raise RuntimeError(f"模板缺少必需部件：{template}（先跑 `office-docs docx init`）")
             sx = z.read("word/styles.xml").decode("utf-8", "ignore")
             header = z.read("word/header1.xml").decode("utf-8", "ignore")
     except (OSError, zipfile.BadZipFile) as exc:
         raise RuntimeError(f"模板无法读取：{template}（{exc}）") from exc
     missing = [sid for sid in _TEMPLATE_STYLES if f'w:styleId="{sid}"' not in sx]
     if missing:
-        raise RuntimeError(f"模板缺少样式 {', '.join(missing)}（{template}；先跑 `tz docx init`）")
+        raise RuntimeError(f"模板缺少样式 {', '.join(missing)}（{template}；先跑 `office-docs docx init`）")
     if TITLE_PLACEHOLDER not in header:
-        raise RuntimeError(f"模板页眉缺少标题占位符 {TITLE_PLACEHOLDER}（{template}；先跑 `tz docx init`）")
+        raise RuntimeError(f"模板页眉缺少标题占位符 {TITLE_PLACEHOLDER}（{template}；先跑 `office-docs docx init`）")
 
 
 def _dx_render(src: Path, out: Path, template: Path, title: str | None) -> Path:
@@ -4069,11 +4091,6 @@ def _dx_render(src: Path, out: Path, template: Path, title: str | None) -> Path:
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 
-def _display_len(text: str) -> int:
-    """文本显示宽度（中文等宽字符按 2、ASCII 按 1）。"""
-    return sum(2 if ord(ch) > 0x2E7F else 1 for ch in text)
-
-
 def _fit_table(tbl: ET.Element, w: str, content_width: int) -> None:
     """按内容重排一张表的 gridCol 与 tcW；含合并单元格／嵌套表的表保持原样。"""
     grid = tbl.find(w + "tblGrid")
@@ -4092,7 +4109,7 @@ def _fit_table(tbl: ET.Element, w: str, content_width: int) -> None:
     for tr in rows:
         for ci, tc in enumerate(tr.findall(w + "tc")[:n]):
             text = "".join(t.text or "" for t in tc.iter(w + "t"))
-            weights[ci] = max(weights[ci], _display_len(text))
+            weights[ci] = max(weights[ci], _disp_width(text))
     weights = [min(max(x, 6), 45) for x in weights]
     total_orig = content_width if content_width > 0 else sum(int(gc.get(w + "w", "0") or 0) for gc in cols_el)
     min_col = 900  # ≈1.59cm：窄列至少容纳 3～4 个汉字（含单元格左右边距）
@@ -4155,8 +4172,6 @@ def _autofit_tables(xml: str) -> str:
     decl_match = re.match(r"\s*(<\?xml[^>]*\?>)", xml)
     decl = decl_match.group(1) if decl_match else ""
     root_tag = re.search(r"<w:document\b[^>]*>", xml, re.S)
-    if root_tag and not decl_match:
-        decl = ""
     # 注册原文档声明的命名空间前缀，ET 序列化时保持 w:/r:/wp: 等前缀不变
     for prefix, uri in re.findall(r'xmlns(?::([\w.-]+))?="([^"]+)"', xml):
         try:
@@ -4187,7 +4202,7 @@ def _autofit_tables(xml: str) -> str:
 def _normalize_core(data: bytes, title: str) -> bytes:
     """去除 `docProps/core.xml` 的创建/修改时间字段并补齐空标题（保证字节可复现）。
 
-    交付口径（`MT-312`／`D-413`）：交付文档不得出现文档创建/修改时间，故直接
+    交付口径：交付文档不得出现文档创建/修改时间，故直接
     移除 `dcterms:created`／`dcterms:modified` 元素（原本 pandoc 会写入当前时间）。
     """
     s = data.decode("utf-8")
@@ -4229,18 +4244,9 @@ def _inject_header_title(docx: Path, title: str) -> None:
 
 # ==== check：出口自检 ======================================================
 
-#: 文本规则走配置 `[docx].clean_rules`（report／replace 正则）＋ 下列 docx 特有检查。
+#: 文本规则走配置 `[docx].clean_rules`（report／replace 正则）＋ docx 特有检查（下列工厂）。
 #: 对外稿里允许写明的 IP 走配置 `[docx].allowed_ips`（可选；空＝不豁免）。
-
-_DOCX_CHECKS: list[tuple[str, str, re.Pattern[str]]] = [
-    ("IP 地址", "对外稿不得写死环境地址", re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")),
-    ("外链", "对外稿不得出现站外链接",
-     re.compile(r"https?://|ftp://|mailto:|(?<![\w@])www\.[\w.-]+")),
-    # 清洗规则只覆盖 `docs/raw`／`.agents/`；对外稿里的**任何**仓内路径都算泄漏
-    ("内部路径", "对外稿不得引用仓库内部路径",
-     re.compile(r"/Users/[\w.-]+|~/[\w.-]+|(?<![\w/])(?:docs|tools|multi-tenant|"
-                r"function-platform|ext-repos|\.agents|\.tmp)/[\w./-]+")),
-]
+#: 仓内目录名走配置 `[docx].internal_path_dirs`（可选；未配只拦 `/Users/…`、`~/…` 绝对路径）。
 
 #: 超链接的 URL 只写在 rels 里，正文只有链接文字——不扫 rels 就是系统性漏报。
 _EXTERNAL_REL = re.compile(r'Target="((?:https?|ftp)://[^"]+|mailto:[^"]+)"')
@@ -4249,21 +4255,46 @@ _EXTERNAL_REL = re.compile(r'Target="((?:https?|ftp)://[^"]+|mailto:[^"]+)"')
 _REQUIRED_PARTS = ("[Content_Types].xml", "word/document.xml")
 
 
-def _rules() -> tuple[list[tuple[str, str, re.Pattern[str]]], str | None]:
-    """取清洗规则（配置 `[docx].clean_rules` 的 report／replace 正则）＋ docx 特有规则。
+def _docx_checks() -> list[tuple[str, str, str, re.Pattern[str]]]:
+    """docx 特有检查：(kind, 显示名, why, 正则)；kind ∈ ip｜link｜path（代码按 kind 分支，不认显示名）。"""
+    dirs = _docx_cfg().get("internal_path_dirs") or []
+    path_pat = r"/Users/[\w.-]+|~/[\w.-]+"
+    if dirs:
+        alt = "|".join(re.escape(str(d)) for d in dirs)
+        path_pat += rf"|(?<![\w/])(?:{alt})/[\w./-]+"
+    return [
+        ("ip", "IP 地址", "对外稿不得写死环境地址",
+         re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")),
+        ("link", "外链", "对外稿不得出现站外链接",
+         re.compile(r"https?://|ftp://|mailto:|(?<![\w@])www\.[\w.-]+")),
+        ("path", "内部路径", "对外稿不得引用仓库内部路径", re.compile(path_pat)),
+    ]
 
-    返回 `(规则, 错误)`。未配置规则集 ⇒ 只跑 docx 特有检查；
-    **已配置但缺失／损坏必须报错**——否则门禁退化成"空真"（内部编号与 AI 字样一条都不拦却打印通过）。
+
+def _rules() -> tuple[list[tuple[str, str, str, re.Pattern[str]]], str | None]:
+    """取清洗规则（配置 `[docx].clean_rules` 的 report／replace 正则）＋ docx 特有规则（按 cfg 缓存）。
+
+    返回 `(规则, 错误)`，每条 `(kind, 显示名, why, 正则)`；kind 为空串＝通用文本规则。
+    未配置规则集 ⇒ 只跑 docx 特有检查；**已配置但缺失／损坏必须报错**（防门禁退化成空真）。
     """
-    rules: list[tuple[str, str, re.Pattern[str]]] = []
-    clean_rules = _docx_cfg().get("clean_rules")
+    cfg = _docx_cfg()
+    cached = cfg.get("_rules_cache")
+    if cached is not None:
+        return cached
+    checks = _docx_checks()
+
+    def _done(result):
+        cfg["_rules_cache"] = result
+        return result
+
+    clean_rules = cfg.get("clean_rules")
     if clean_rules is None:
-        return list(_DOCX_CHECKS), None
+        return _done((checks, None))
     try:
         data = json.loads(Path(clean_rules).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        return list(_DOCX_CHECKS), f"清洗规则集不可用（{clean_rules}）：{exc}"
-
+        return _done((checks, f"清洗规则集不可用（{clean_rules}）：{exc}"))
+    rules: list[tuple[str, str, str, re.Pattern[str]]] = []
     common = data.get("common", {})
     # replace 段也扫（仅报告，不自动改）：沟通简称同样不该出现在对外稿
     for section in ("report", "replace"):
@@ -4272,43 +4303,58 @@ def _rules() -> tuple[list[tuple[str, str, re.Pattern[str]]], str | None]:
             if section == "replace":
                 why = f"沟通简称（{why}）"
             try:
-                rules.append((why, why, re.compile(r["pattern"])))
+                rules.append(("", why, why, re.compile(r["pattern"])))
             except (re.error, KeyError) as exc:
-                return list(_DOCX_CHECKS), f"清洗规则集里的正则不可用（{why}）：{exc}"
-    return rules + _DOCX_CHECKS, None
+                return _done((checks, f"清洗规则集里的正则不可用（{why}）：{exc}"))
+    return _done((rules + checks, None))
 
 
-def _docx_text(docx: Path) -> str:
+def _docx_text(docx: Path, z: zipfile.ZipFile | None = None) -> str:
     """正文 ＋ 页眉页脚 ＋ **批注／脚注**（Word 里加一条批注写内部编号，同样会外发）。"""
-    with zipfile.ZipFile(docx) as z:
-        parts = [z.read(n).decode("utf-8", "ignore")
-                 for n in z.namelist()
-                 if re.match(r"word/(document|header\d*|footer\d*|comments|footnotes|endnotes)\.xml$", n)]
+    def _parts(zf: zipfile.ZipFile) -> list[str]:
+        return [zf.read(n).decode("utf-8", "ignore")
+                for n in zf.namelist()
+                if re.match(r"word/(document|header\d*|footer\d*|comments|footnotes|endnotes)\.xml$", n)]
+
+    if z is not None:
+        parts = _parts(z)
+    else:
+        with zipfile.ZipFile(docx) as zf:
+            parts = _parts(zf)
     text = re.sub(r"</w:p>", "\n", "\n".join(parts))
     return html.unescape(re.sub(r"<[^>]+>", "", text))
 
 
-def _bad_parts(docx: Path) -> list[str]:
+def _bad_parts(docx: Path, z: zipfile.ZipFile | None = None) -> list[str]:
     """返回非良构的 XML／rels 部件名（全部 .xml 与 .rels，含 docProps、theme、rels）。"""
-    bad: list[str] = []
-    with zipfile.ZipFile(docx) as z:
-        for name in z.namelist():
+    def _scan(zf: zipfile.ZipFile) -> list[str]:
+        bad: list[str] = []
+        for name in zf.namelist():
             if name.endswith((".xml", ".rels")):
                 try:
-                    ET.fromstring(z.read(name))
+                    ET.fromstring(zf.read(name))
                 except ET.ParseError:
                     bad.append(name)
-    return bad
+        return bad
+
+    if z is not None:
+        return _scan(z)
+    with zipfile.ZipFile(docx) as zf:
+        return _scan(zf)
 
 
-def _duplicate_style_ids(docx: Path) -> list[str]:
+def _duplicate_style_ids(docx: Path, z: zipfile.ZipFile | None = None) -> list[str]:
     """styles.xml 中重复的 styleId（OOXML 不合法，Word 可能取错样式）。"""
     try:
-        with zipfile.ZipFile(docx) as z:
-            if "word/styles.xml" not in z.namelist():
-                return []
-            sx = z.read("word/styles.xml").decode("utf-8", "ignore")
+        if z is not None:
+            sx = z.read("word/styles.xml").decode("utf-8", "ignore") if "word/styles.xml" in z.namelist() else None
+        else:
+            with zipfile.ZipFile(docx) as zf:
+                sx = (zf.read("word/styles.xml").decode("utf-8", "ignore")
+                      if "word/styles.xml" in zf.namelist() else None)
     except (OSError, KeyError):
+        return []
+    if sx is None:
         return []
     seen: set[str] = set()
     dups: set[str] = set()
@@ -4326,40 +4372,40 @@ def _dx_check(docx: Path) -> list[dict[str, object]]:
         raise RuntimeError(f"不是合法的 docx（zip 校验失败）：{docx}")
 
     findings: list[dict[str, object]] = []
+    rules, rules_error = _rules()
+    allowed_ips = _docx_cfg()["allowed_ips"]
     with zipfile.ZipFile(docx) as z:
         names = set(z.namelist())
         core_xml = z.read("docProps/core.xml").decode("utf-8", "ignore") if "docProps/core.xml" in names else ""
-    if re.search(r"<dcterms:(?:created|modified)\b", core_xml):
-        found_tags = sorted(set(re.findall(r"dcterms:(created|modified)\b", core_xml)))
-        findings.append({"check": "文档属性", "why": "交付文档不得包含创建/修改时间字段",
-                         "hits": [f"docProps/core.xml: {t}" for t in found_tags], "count": len(found_tags)})
-    missing = [n for n in _REQUIRED_PARTS if n not in names]
-    if missing:
-        findings.append({"check": "文件结构", "why": "不是合法的 docx（缺少必需部件）",
-                         "hits": missing, "count": len(missing)})
-    if bad := _bad_parts(docx):
-        findings.append({"check": "文件结构", "why": "XML 部件非良构，Word 会报“内容有问题”",
-                         "hits": bad, "count": len(bad)})
-    if dups := _duplicate_style_ids(docx):
-        findings.append({"check": "文件结构", "why": "styles.xml 存在重复 styleId，Word 可能取错样式",
-                         "hits": dups, "count": len(dups)})
+        if re.search(r"<dcterms:(?:created|modified)\b", core_xml):
+            found_tags = sorted(set(re.findall(r"dcterms:(created|modified)\b", core_xml)))
+            findings.append({"check": "文档属性", "why": "交付文档不得包含创建/修改时间字段",
+                             "hits": [f"docProps/core.xml: {t}" for t in found_tags], "count": len(found_tags)})
+        missing = [n for n in _REQUIRED_PARTS if n not in names]
+        if missing:
+            findings.append({"check": "文件结构", "why": "不是合法的 docx（缺少必需部件）",
+                             "hits": missing, "count": len(missing)})
+        if bad := _bad_parts(docx, z):
+            findings.append({"check": "文件结构", "why": "XML 部件非良构，Word 会报“内容有问题”",
+                             "hits": bad, "count": len(bad)})
+        if dups := _duplicate_style_ids(docx, z):
+            findings.append({"check": "文件结构", "why": "styles.xml 存在重复 styleId，Word 可能取错样式",
+                             "hits": dups, "count": len(dups)})
 
-    rules, rules_error = _rules()
-    if rules_error:
-        findings.append({"check": "规则集", "why": "清洗规则集不可用，门禁不完整",
-                         "hits": [rules_error], "count": 1})
+        if rules_error:
+            findings.append({"check": "规则集", "why": "清洗规则集不可用，门禁不完整",
+                             "hits": [rules_error], "count": 1})
 
-    text = _docx_text(docx)
-    with zipfile.ZipFile(docx) as z:
+        text = _docx_text(docx, z)
         rels = "\n".join(z.read(n).decode("utf-8", "ignore")
-                         for n in z.namelist() if n.endswith(".rels"))
+                          for n in z.namelist() if n.endswith(".rels"))
     targets = sorted(set(_EXTERNAL_REL.findall(rels)))
 
-    for name, why, pat in rules:
+    for kind, name, why, pat in rules:
         found = pat.findall(text)
-        if name == "IP 地址":
-            found = [m for m in found if m not in _docx_cfg()["allowed_ips"]]
-        if name == "外链" and targets:
+        if kind == "ip":
+            found = [m for m in found if m not in allowed_ips]
+        if kind == "link" and targets:
             found = found + targets
         if found:
             distinct = sorted(set(found))
@@ -4603,7 +4649,7 @@ def verify_docs(root: Path, template: Path) -> list[dict[str, object]]:
     return findings
 
 
-# ==== figure：mermaid 源 → PNG 插图（`MT-303`）============================
+# ==== figure：mermaid 源 → PNG 插图 ======================================
 
 def _mmdc() -> str:
     exe = shutil.which("mmdc")

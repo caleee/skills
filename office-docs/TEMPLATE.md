@@ -30,6 +30,18 @@ dir = "docs/report/template"
 
 ## 二·补、`.office-docs.toml` 的 `[docx]` 段（docx 域，可选）
 
+| 字段 | 含义 |
+|---|---|
+| `template` | 模板 docx（缺省 `.office-docs/docx-template.docx`） |
+| `skeleton` | 骨架样例 md（仅 init 提示用，可选） |
+| `clean_rules` | 出口清洗规则集 JSON（未配置只跑 docx 固有检查） |
+| `allowed_ips` | 对外稿允许写明的 IP 白名单（可选） |
+| `delivery_root` / `source_root` | 正式交付目录与 md 真源影子目录 |
+| `gitkeep` | 空目录保形文件名（缺省 `.gitkeep`） |
+| `internal_path_dirs` | 内部路径拦截的目录名清单（可选；未配只拦绝对路径） |
+| `attachment_dirs` | 正式目录允许的附件子目录对（可选） |
+| `[docx.tree]` | 结构真源：二级 → 三级 → `[文档名…]` |
+
 ```toml
 [docx]
 # 模板 docx（render/build/verify 用；缺省 .office-docs/docx-template.docx，可 `office-docs docx init` 重建）
@@ -45,6 +57,11 @@ delivery_root = "交付文档"
 source_root = "交付文档-md源"
 # 正式交付目录允许的附件子目录对（非 Word 证据包；不要求 md 真源镜像）
 attachment_dirs = [["08系统测试", "05-性能测试结果附件"], ["10系统验收", "10.源代码"]]
+
+# 正式目录空目录保形文件名（默认 .gitkeep）
+gitkeep = ".gitkeep"
+# 对外稿内部路径拦截的仓内目录名清单（未配则只拦 /Users/… 与 ~/… 绝对路径）
+internal_path_dirs = ["docs", "tools", ".agents", ".tmp"]
 
 # 交付目录树结构真源：二级目录 → 三级目录 → [文档名, ...]
 [docx.tree."00项目立项"]

@@ -61,10 +61,6 @@ class _Ctx:
         self.dry_run = dry_run
 
 
-class _Error(RuntimeError):
-    """运行期错误（CLI 统一捕获打印）。"""
-
-
 def _dump_json(obj: Any) -> None:
     json.dump(obj, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
@@ -216,7 +212,6 @@ def load_config(path: Path | None = None, base: Path | None = None) -> dict[str,
         branch = (overrides.get(rel) or {}).get("branch", default_branch)
         repos.append({"path": repo, "rel": rel, "branch": branch})
     return {
-        "base": base_dir,
         "root": root,
         "root_rel": root_rel,
         "assets": assets,
@@ -229,6 +224,13 @@ def load_config(path: Path | None = None, base: Path | None = None) -> dict[str,
 
 def _walk_error(exc: OSError) -> None:
     print(f"警告：无法读取 {exc.filename}", file=sys.stderr)
+
+
+def _walk_paths(base: Path):
+    """列出 base 下所有条目（不含 base 自身；调用方自判 symlink）。"""
+    for dirpath, dirnames, filenames in os.walk(base, onerror=_walk_error):
+        for name in (*dirnames, *filenames):
+            yield Path(dirpath) / name
 
 
 def _discover(root: Path) -> list[Path]:
@@ -246,8 +248,9 @@ def _discover(root: Path) -> list[Path]:
     return sorted(found)
 
 
-def _select(repos: Sequence[dict[str, Any]], names: Iterable[str]) -> list[dict[str, Any]]:
-    """按相对路径／目录名／`pm/<仓>` 选仓；未给出则全选。
+def _select(repos: Sequence[dict[str, Any]], names: Iterable[str],
+            root_rel: str = "ext-repos") -> list[dict[str, Any]]:
+    """按相对路径／目录名／去掉 `[root].dir` 前缀的相对路径选仓；未给出则全选。
 
     名字命中多个仓时报错（要求写更精确的相对路径），避免误操作多个仓。
     """
@@ -258,7 +261,7 @@ def _select(repos: Sequence[dict[str, Any]], names: Iterable[str]) -> list[dict[
     for name in names:
         hits = [r for r in repos
                 if name in (r["rel"], r["path"].name,
-                            r["rel"].removeprefix("ext-repos/"))]
+                            r["rel"].removeprefix(f"{root_rel}/"))]
         if not hits:
             raise RuntimeError(f"未找到外部仓 {name!r}（可用 ext-repo-guard status 查看）")
         if len(hits) > 1:
@@ -300,8 +303,9 @@ def _ahead_behind(repo: Path, branch: str) -> tuple[int | None, int | None]:
             check=False).returncode != 0:
         return None, None
     try:
-        behind = int(_git(repo, "rev-list", "--count", f"HEAD..origin/{branch}").stdout)
-        ahead = int(_git(repo, "rev-list", "--count", f"origin/{branch}..HEAD").stdout)
+        left, right = _git(repo, "rev-list", "--count", "--left-right",
+                           f"HEAD...origin/{branch}").stdout.split()
+        ahead, behind = int(left), int(right)
     except (RuntimeError, ValueError):
         return None, None
     return behind, ahead
@@ -331,10 +335,8 @@ def _exceptions(root: Path) -> dict[str, int]:
             exc[rel] = mode
 
     note(root, ".")
-    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
-        for name in (*dirnames, *filenames):
-            path = Path(dirpath) / name
-            note(path, path.relative_to(root).as_posix())
+    for path in _walk_paths(root):
+        note(path, path.relative_to(root).as_posix())
     return exc
 
 
@@ -380,21 +382,14 @@ def lock_tree(root: Path, manifest: Path | None = None) -> tuple[int, int]:
                                    "exceptions": exc})
 
     changed = 0
-    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
-        for name in (*dirnames, *filenames):
-            path = Path(dirpath) / name
-            if path.is_symlink():
-                continue
-            mode = os.stat(path).st_mode & 0o7777
-            target = mode & ~0o222
-            if target != mode:
-                os.chmod(path, target)
-                changed += 1
-    mode = os.stat(root).st_mode & 0o7777
-    target = mode & ~0o222
-    if target != mode:
-        os.chmod(root, target)
-        changed += 1
+    for path in [root, *_walk_paths(root)]:
+        if path.is_symlink():
+            continue
+        mode = os.stat(path).st_mode & 0o7777
+        target = mode & ~0o222
+        if target != mode:
+            os.chmod(path, target)
+            changed += 1
     return changed, len(exc)
 
 
@@ -426,12 +421,9 @@ def unlock_tree(root: Path, manifest: Path | None = None,
             changed += 1
 
     def walk_base(base: Path) -> None:
-        rel = base.relative_to(root).as_posix()
-        restore(base, rel)
-        for dirpath, dirnames, filenames in os.walk(base, onerror=_walk_error):
-            for name in (*dirnames, *filenames):
-                path = Path(dirpath) / name
-                restore(path, path.relative_to(root).as_posix())
+        restore(base, base.relative_to(root).as_posix())
+        for path in _walk_paths(base):
+            restore(path, path.relative_to(root).as_posix())
 
     if targets is None:
         restore(root, ".")
@@ -450,17 +442,12 @@ def _now() -> str:
 
 
 def _make_writable(root: Path) -> None:
-    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
-        for name in (*dirnames, *filenames):
-            path = Path(dirpath) / name
-            if path.is_symlink():
-                continue
-            mode = os.stat(path).st_mode & 0o7777
-            if not mode & 0o200:
-                os.chmod(path, mode | 0o200)
-    mode = os.stat(root).st_mode & 0o7777
-    if not mode & 0o200:
-        os.chmod(root, mode | 0o200)
+    for path in [root, *_walk_paths(root)]:
+        if path.is_symlink():
+            continue
+        mode = os.stat(path).st_mode & 0o7777
+        if not mode & 0o200:
+            os.chmod(path, mode | 0o200)
 
 
 # --------------------------------------------------------------------------- 同步
@@ -546,9 +533,14 @@ def _dry(opts: dict[str, Any], ctx: _Ctx) -> bool:
     return bool(ctx.dry_run or opts.get("dry-run"))
 
 
-def _run_sync(cfg: dict[str, Any], names: Sequence[str], ctx: _Ctx,
-              opts: dict[str, Any], verb: str) -> int:
-    repos = _select(cfg["repos"], names)
+def _run_locked(cfg: dict[str, Any], names: Sequence[str], ctx: _Ctx,
+                opts: dict[str, Any], verb: str, dry_line, per_repo,
+                fail_heading: str) -> int:
+    """pin/update/prune 共用骨架：预演 → 解锁 → 逐仓 per_repo → 重锁 → 汇总。
+
+    `dry_line(r) -> str`；`per_repo(r, verbose) -> (结果 dict, 是否成功, 失败原因)`。
+    """
+    repos = _select(cfg["repos"], names, cfg.get("root_rel", "ext-repos"))
     if not repos:
         print(f"错误：{cfg['root_rel']} 下未发现外部仓", file=sys.stderr)
         return 1
@@ -558,7 +550,7 @@ def _run_sync(cfg: dict[str, Any], names: Sequence[str], ctx: _Ctx,
             _dump_json({"action": verb, "dry_run": True, "repos": payload})
         else:
             for r in repos:
-                print(f"（dry-run）{verb} {r['rel']} → {r['branch']}")
+                print(dry_line(r))
             print("未做任何改动；确认后加 --apply。")
         return 0
 
@@ -571,13 +563,10 @@ def _run_sync(cfg: dict[str, Any], names: Sequence[str], ctx: _Ctx,
         unlock_tree(root, _cfg_manifest(cfg), [r["path"] for r in repos])
         for r in repos:
             try:
-                warns = _sync_one(r, fetch=not opts.get("no-fetch"))
-                results.append({"repo": r["rel"], "ok": True,
-                                "branch": r["branch"], "warnings": warns})
-                if not ctx.json:
-                    print(f"OK  {r['rel']} → {r['branch']}")
-                    for w in warns:
-                        print(f"    ! {w}")
+                res, ok, fail_msg = per_repo(r, not ctx.json)
+                results.append(res)
+                if not ok:
+                    failures.append((r["rel"], fail_msg or "失败"))
             except Exception as exc:  # 单仓失败不阻断其余仓
                 failures.append((r["rel"], str(exc)))
                 results.append({"repo": r["rel"], "ok": False, "error": str(exc)})
@@ -597,12 +586,28 @@ def _run_sync(cfg: dict[str, Any], names: Sequence[str], ctx: _Ctx,
         failures.append(("<重新上锁>", lock_error))
     if ctx.json:
         _dump_json({"action": verb, "dry_run": False, "repos": results,
-                          "lock": lock_info, "ok": not failures})
+                    "lock": lock_info, "ok": not failures})
     elif failures:
-        print(f"\n{len(failures)} 个仓失败：")
+        print(f"\n{len(failures)} 个仓{fail_heading}：")
         for rel, err in failures:
             print(f"  - {rel}: {err}")
     return 1 if failures else 0
+
+
+def _run_sync(cfg: dict[str, Any], names: Sequence[str], ctx: _Ctx,
+              opts: dict[str, Any], verb: str) -> int:
+    def per_repo(r: dict[str, Any], verbose: bool):
+        warns = _sync_one(r, fetch=not opts.get("no-fetch"))
+        if verbose:
+            print(f"OK  {r['rel']} → {r['branch']}")
+            for w in warns:
+                print(f"    ! {w}")
+        return ({"repo": r["rel"], "ok": True, "branch": r["branch"], "warnings": warns},
+                True, "")
+
+    return _run_locked(cfg, names, ctx, opts, verb,
+                       lambda r: f"（dry-run）{verb} {r['rel']} → {r['branch']}",
+                       per_repo, "失败")
 
 
 def _prune_one(repo: Path, branch: str) -> tuple[list[str], list[str], list[str]]:
@@ -616,9 +621,9 @@ def _prune_one(repo: Path, branch: str) -> tuple[list[str], list[str], list[str]
                       "refs/heads").stdout.split()
     head = _branch(repo)
     if not any(n.casefold() == branch.casefold() for n in local_refs):
-        return [], [], [f"本地分支 {branch} 不存在（先 tz ext pin --apply）"]
+        return [], [], [f"本地分支 {branch} 不存在（先 ext-repo-guard pin --apply）"]
     if head.casefold() != branch.casefold():
-        return [], [], [f"当前分支 {head} 不是 {branch}（先 tz ext pin --apply）"]
+        return [], [], [f"当前分支 {head} 不是 {branch}（先 ext-repo-guard pin --apply）"]
 
     removed_local: list[str] = []
     for name in local_refs:
@@ -691,68 +696,21 @@ def _first_line(proc: subprocess.CompletedProcess[str], fallback: str) -> str:
 
 def _run_prune(cfg: dict[str, Any], names: Sequence[str], ctx: _Ctx,
                opts: dict[str, Any]) -> int:
-    repos = _select(cfg["repos"], names)
-    if not repos:
-        print(f"错误：{cfg['root_rel']} 下未发现外部仓", file=sys.stderr)
-        return 1
-    if not opts.get("apply") or _dry(opts, ctx):
-        payload = [{"repo": r["rel"], "branch": r["branch"]} for r in repos]
-        if ctx.json:
-            _dump_json({"action": "prune", "dry_run": True, "repos": payload})
-        else:
-            for r in repos:
-                print(f"（dry-run）prune {r['rel']}：只保留 {r['branch']}"
-                      f"（本地 + origin/{r['branch']}）")
-            print("未做任何改动；确认后加 --apply。")
-        return 0
+    def per_repo(r: dict[str, Any], verbose: bool):
+        local, remote, errors = _prune_one(r["path"], r["branch"])
+        if verbose:
+            print(f"OK  {r['rel']}：删除本地 {len(local)} 个、"
+                  f"远程跟踪 {len(remote)} 个，保留 {r['branch']}")
+            for err in errors:
+                print(f"    ! {err}")
+        res = {"repo": r["rel"], "ok": not errors, "branch": r["branch"],
+               "removed_local": local, "removed_remote": remote, "errors": errors}
+        return res, not errors, "；".join(errors)
 
-    root = cfg["root"]
-    results: list[dict[str, Any]] = []
-    failures: list[tuple[str, str]] = []
-    lock_info: dict[str, Any] = {}
-    lock_error: str | None = None
-    try:
-        unlock_tree(root, _cfg_manifest(cfg), [r["path"] for r in repos])
-        for r in repos:
-            try:
-                local, remote, errors = _prune_one(r["path"], r["branch"])
-                results.append({"repo": r["rel"], "ok": not errors,
-                                "branch": r["branch"],
-                                "removed_local": local,
-                                "removed_remote": remote,
-                                "errors": errors})
-                if not ctx.json:
-                    print(f"OK  {r['rel']}：删除本地 {len(local)} 个、"
-                          f"远程跟踪 {len(remote)} 个，保留 {r['branch']}")
-                    for err in errors:
-                        print(f"    ! {err}")
-                if errors:
-                    failures.append((r["rel"], "；".join(errors)))
-            except Exception as exc:  # 单仓失败不阻断其余仓
-                failures.append((r["rel"], str(exc)))
-                results.append({"repo": r["rel"], "ok": False, "error": str(exc)})
-                if not ctx.json:
-                    print(f"FAIL {r['rel']}：{exc}")
-    finally:
-        try:
-            changed, exc = lock_tree(root, _cfg_manifest(cfg))
-            lock_info = {"changed": changed, "exceptions": exc}
-            if not ctx.json:
-                print(f"已重新上锁（改动 {changed} 项，例外 {exc} 项）")
-        except Exception as exc:  # 不掩盖原始异常；但必须报出重锁失败
-            lock_error = str(exc)
-            print(f"错误：重新上锁失败：{exc}", file=sys.stderr)
-
-    if lock_error:
-        failures.append(("<重新上锁>", lock_error))
-    if ctx.json:
-        _dump_json({"action": "prune", "dry_run": False, "repos": results,
-                          "lock": lock_info, "ok": not failures})
-    elif failures:
-        print(f"\n{len(failures)} 个仓未完全清理：")
-        for rel, err in failures:
-            print(f"  - {rel}: {err}")
-    return 1 if failures else 0
+    return _run_locked(cfg, names, ctx, opts, "prune",
+                       lambda r: f"（dry-run）prune {r['rel']}：只保留 {r['branch']}"
+                                 f"（本地 + origin/{r['branch']}）",
+                       per_repo, "未完全清理")
 
 
 # --------------------------------------------------------------------------- 命令
@@ -888,7 +846,7 @@ def _copy(cfg: dict[str, Any], pos: Sequence[str], ctx: _Ctx,
     if not 1 <= len(pos) <= 2:
         print("用法：ext-repo-guard copy <仓> [目标目录]", file=sys.stderr)
         return 2
-    repos = _select(cfg["repos"], [pos[0]])
+    repos = _select(cfg["repos"], [pos[0]], cfg.get("root_rel", "ext-repos"))
     repo = repos[0]["path"]
     dest = Path(pos[1]).expanduser() if len(pos) > 1 else _cfg_copy_root(cfg) / repo.name
     if dest.exists():

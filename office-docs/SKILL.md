@@ -15,7 +15,7 @@ user-invocable: true
 - **管「改内容」与「出文档」**：PPTX 的文字／形状／表格／连线／图片、增删页与行列、z-order；XLSX 的读取与 md 表格导入；DOCX 的 md→docx 渲染、出口自检、交付目录树与批量构建校验。
 - **不管「做版式」**：字号／配色／布局的**设计**归人（WPS／PowerPoint）；本 skill 只做可控的定点编辑。
 - **不管「内容清洗」**：哪些词不该出现在出口文件属**出口层治理**（`llm-wiki clean` 的规则集）；`docx check` 只是**读取项目配置的规则集**做门禁，可另配 `clean_rules`。
-- **零 Python 依赖**：PPTX／XLSX／DOCX 都直接操作 OOXML zip 条目，**不引** `python-pptx`／`openpyxl`／`python-docx`。外部工具仅在：`pptx check --render` 可选调用本机 PowerPoint；`docx render/build/verify/init` 调用本机 `pandoc`；`docx figure` 调用 `mmdc`。
+- **零 Python 依赖**：PPTX／XLSX 直接操作 OOXML zip；DOCX 的出口自检／目录树操作 OOXML zip，渲染链调用本机 `pandoc`；**不引** `python-pptx`／`openpyxl`／`python-docx`。外部工具仅在：`pptx check --render` 可选调用本机 PowerPoint；`docx render/build/verify/init` 调用本机 `pandoc`；`docx figure` 调用 `mmdc`。
 - **零项目路径假设**：本文件不出现任何具体项目路径；项目取值走 `AGENTS.md` 声明段 ＋ 项目根 `.office-docs.toml`。
 
 ---

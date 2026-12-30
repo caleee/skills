@@ -144,6 +144,21 @@ def _fail(message: str) -> int:
     return 1
 
 
+def _commit_snapshot(root: Path, pending: Sequence[str], msg: str) -> tuple[bool, str]:
+    """大仓补快照：`git add -A -- <paths>` → `git commit --only -m <msg> -- <paths>`。
+
+    返回 `(ok, head 或错误信息)`。
+    """
+    code, out = _git(root, "add", "-A", "--", *pending)
+    if code != 0:
+        return False, f"git add 失败：{out}"
+    code, out = _git(root, "commit", "--only", "-m", str(msg), "--", *pending)
+    if code != 0:
+        return False, f"git commit 失败：{out}"
+    _, head = _git(root, "log", "-1", "--oneline")
+    return True, head
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     root_arg: str | None = None
@@ -229,20 +244,13 @@ def main(argv: list[str] | None = None) -> int:
             _dump_json(payload)
             print("错误：--apply 须同时给 --msg \"<提交信息>\"（大仓提交信息须可追溯）", file=sys.stderr)
             return 1
-        code, out = _git(root, "add", "-A", "--", *pending)
-        if code != 0:
-            payload.update({"ok": False, "error": f"git add 失败：{out}"})
+        ok, detail = _commit_snapshot(root, pending, msg)
+        if not ok:
+            payload.update({"ok": False, "error": detail})
             _dump_json(payload)
-            print(f"错误：git add 失败：{out}", file=sys.stderr)
+            print(f"错误：{detail}", file=sys.stderr)
             return 1
-        code, out = _git(root, "commit", "--only", "-m", str(msg), "--", *pending)
-        if code != 0:
-            payload.update({"ok": False, "error": f"git commit 失败：{out}"})
-            _dump_json(payload)
-            print(f"错误：git commit 失败：{out}", file=sys.stderr)
-            return 1
-        _, head = _git(root, "log", "-1", "--oneline")
-        payload.update({"ok": True, "committed": head})
+        payload.update({"ok": True, "committed": detail})
         _dump_json(payload)
         return 0
 
@@ -257,14 +265,10 @@ def main(argv: list[str] | None = None) -> int:
             "（小仓提交与大仓快照绑定，见 skill nested-repos §5.2.1）")
     if not msg:
         return _fail("--apply 须同时给 --msg \"<提交信息>\"（大仓提交信息须可追溯）")
-    code, out = _git(root, "add", "-A", "--", *pending)
-    if code != 0:
-        return _fail(f"git add 失败：{out}")
-    code, out = _git(root, "commit", "--only", "-m", str(msg), "--", *pending)
-    if code != 0:
-        return _fail(f"git commit 失败：{out}")
-    _, head = _git(root, "log", "-1", "--oneline")
-    print(f"已补大仓快照：{head}")
+    ok, detail = _commit_snapshot(root, pending, msg)
+    if not ok:
+        return _fail(detail)
+    print(f"已补大仓快照：{detail}")
     return 0
 
 
