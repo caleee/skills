@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""nested-repos — 大仓/小仓双轨 Git 管理 CLI（快照同步）。
+
+判据见 ../SKILL.md §5.2.1；项目取值见项目根 `.nested-repos.toml`（模板见 ../TEMPLATE.md）。
+
+`snapshot` 检查/补齐大仓对已提交小仓的快照：
+- 小仓工作区有未提交改动 → 跳过（过程态）；
+- 小仓干净、大仓 `status -- <小仓路径>` 有输出 → 待同步；
+- 两者皆无 → 已同步。
+
+`--check`（缺省）存在待同步仓时退出码 1；`--apply --msg <信息>` 在大仓执行
+`git add -A -- <路径>` ＋ `git commit --only -m <信息> -- <路径>`（一次提交涵盖所有待同步仓）。
+stdlib-only；`--root` 定位大仓根（`--root` → `NESTED_REPOS_ROOT` → 向上找
+`.nested-repos.toml` → `.git`）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any, Sequence
+
+CONFIG_NAME = ".nested-repos.toml"
+
+USAGE = """用法：nested-repos [--root DIR] [--json] snapshot [--check|--apply --msg <信息>]
+
+命令:
+  snapshot             检查大仓是否残留已提交小仓的旧快照（缺省 --check）
+    --check            只检查；存在待同步仓时退出码 1（收尾门禁）
+    --apply --msg M    对待同步的小仓路径在大仓执行 `git add -A -- <路径>` ＋ `git commit --only`
+                       小仓仍有未提交改动时该仓跳过（过程态）
+
+选项:
+  --root DIR           大仓根（缺省依次取 NESTED_REPOS_ROOT → 向上找 .nested-repos.toml → 向上找 .git）
+  --json               机器可读输出
+
+取值：项目根 `.nested-repos.toml` 的 `[snapshot] repos = ["<大仓相对小仓路径>", …]`
+"""
+
+
+class _Error(RuntimeError):
+    """运行期错误（CLI 统一捕获打印）。"""
+
+
+def _dump_json(obj: Any) -> None:
+    json.dump(obj, sys.stdout, ensure_ascii=False, indent=2)
+    sys.stdout.write("\n")
+
+
+def _disp_width(text: str) -> int:
+    return sum(2 if ord(ch) > 0x2E80 else 1 for ch in text)
+
+
+def _render_table(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> str:
+    body = [[str(c) for c in row] for row in rows]
+    if not body:
+        return "（无）"
+    grid = [list(headers)] + body
+    widths = [max(_disp_width(row[i]) for row in grid) for i in range(len(headers))]
+    lines: list[str] = []
+    for idx, row in enumerate(grid):
+        cells = [c + " " * (widths[i] - _disp_width(c)) for i, c in enumerate(row)]
+        lines.append("  ".join(cells).rstrip())
+        if idx == 0:
+            lines.append("  ".join("-" * w for w in widths))
+    return "\n".join(lines)
+
+
+def resolve_root(arg: str | None = None) -> Path:
+    """大仓根：--root → NESTED_REPOS_ROOT → 向上找配置 → 向上找 .git → cwd。"""
+    if arg:
+        return Path(arg).expanduser().resolve()
+    env = os.environ.get("NESTED_REPOS_ROOT")
+    if env:
+        return Path(env).expanduser().resolve()
+    here = Path.cwd().resolve()
+    for d in (here, *here.parents):
+        if (d / CONFIG_NAME).is_file():
+            return d
+    for d in (here, *here.parents):
+        if (d / ".git").exists():
+            return d
+    return here
+
+
+def load_repos(root: Path, path: Path | None = None) -> list[str]:
+    """读 `.nested-repos.toml` 的 `[snapshot] repos`（大仓相对路径列表）。"""
+    cfg_path = Path(path) if path is not None else root / CONFIG_NAME
+    try:
+        data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise _Error(f"缺少配置 {cfg_path}（先建 [snapshot] repos = [...]）")
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise _Error(f"配置不可读 {cfg_path}：{exc}")
+    repos = (data.get("snapshot") or {}).get("repos")
+    if not isinstance(repos, list) or not repos or not all(isinstance(r, str) and r.strip() for r in repos):
+        raise _Error(f"{cfg_path} 的 [snapshot] repos 须为非空字符串列表（大仓相对路径）")
+    return [r.strip().strip("/") for r in repos]
+
+
+def _git(repo: Path, *args: str) -> tuple[int, str]:
+    """跑 git 并合并 stdout／stderr（只读查询与提交都走这里，避免 shell 拼接）。"""
+    proc = subprocess.run(["git", "-C", str(repo), *args],
+                          capture_output=True, text=True)
+    return proc.returncode, (proc.stdout + proc.stderr).strip()
+
+
+def _status(repo: Path, *pathspec: str) -> list[str]:
+    args = ["status", "--porcelain"]
+    if pathspec:
+        args.extend(["--", *pathspec])
+    code, out = _git(repo, *args)
+    if code != 0:
+        raise _Error(f"git status 失败（{repo}）：{out}")
+    return [line for line in out.splitlines() if line.strip()]
+
+
+def survey(root: Path, repos: Sequence[str]) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """返回（表格行, 待同步的大仓相对路径）。"""
+    rows: list[tuple[str, str, str]] = []
+    pending: list[str] = []
+    for rel in repos:
+        repo = root / rel
+        if not (repo / ".git").exists():
+            rows.append((rel, "未检出", "跳过"))
+            continue
+        if _status(repo):
+            rows.append((rel, "小仓有未提交改动", "跳过（过程态）"))
+            continue
+        dirty = _status(root, rel)
+        if dirty:
+            pending.append(rel)
+            rows.append((rel, "待同步", f"{len(dirty)} 项"))
+        else:
+            rows.append((rel, "已同步", ""))
+    return rows, pending
+
+
+def _fail(message: str) -> int:
+    print(f"错误：{message}", file=sys.stderr)
+    return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    root_arg: str | None = None
+    json_mode = False
+    while args and args[0] in ("--root", "--json", "-h", "--help"):
+        a = args.pop(0)
+        if a == "--root":
+            if not args:
+                print("--root 缺值", file=sys.stderr)
+                return 2
+            root_arg = args.pop(0)
+        elif a == "--json":
+            json_mode = True
+        else:
+            print(USAGE)
+            return 0
+
+    # 子命令后的 -h/--help 只打印帮助，不得触发真操作
+    if not args or any(a in ("-h", "--help") for a in args):
+        print(USAGE)
+        return 0
+    cmd, rest = args[0], args[1:]
+    if cmd != "snapshot":
+        print(f"未知命令 {cmd!r}\n{USAGE}", file=sys.stderr)
+        return 2
+
+    check = False
+    apply = False
+    msg: str | None = None
+    i = 0
+    pos: list[str] = []
+    while i < len(rest):
+        a = rest[i]
+        if a == "--check":
+            check = True
+            i += 1
+        elif a == "--apply":
+            apply = True
+            i += 1
+        elif a == "--msg":
+            if i + 1 >= len(rest):
+                print("--msg 缺值", file=sys.stderr)
+                return 2
+            msg = rest[i + 1]
+            i += 2
+        elif a.startswith("--msg="):
+            msg = a.split("=", 1)[1]
+            i += 1
+        elif a.startswith("--"):
+            print(f"错误：snapshot 不认识选项 {a}", file=sys.stderr)
+            return 2
+        else:
+            pos.append(a)
+            i += 1
+    if pos:
+        return _fail("用法：nested-repos snapshot [--check|--apply --msg <信息>]")
+    if apply and check:
+        return _fail("--check 与 --apply 互斥")
+
+    root = resolve_root(root_arg)
+    try:
+        repos = load_repos(root)
+        rows, pending = survey(root, repos)
+    except _Error as exc:
+        return _fail(str(exc))
+
+    if json_mode:
+        payload: dict[str, Any] = {
+            "root": str(root),
+            "repos": [{"repo": r, "state": s, "note": n} for r, s, n in rows],
+            "pending": pending,
+        }
+        if not pending:
+            payload.update({"ok": True, "message": "大仓快照已同步（无待补项）"})
+            _dump_json(payload)
+            return 0
+        if not apply:
+            payload.update({"ok": False})
+            _dump_json(payload)
+            return 1
+        if not msg:
+            payload.update({"ok": False, "error": "--apply 须同时给 --msg \"<提交信息>\""})
+            _dump_json(payload)
+            print("错误：--apply 须同时给 --msg \"<提交信息>\"（大仓提交信息须可追溯）", file=sys.stderr)
+            return 1
+        code, out = _git(root, "add", "-A", "--", *pending)
+        if code != 0:
+            payload.update({"ok": False, "error": f"git add 失败：{out}"})
+            _dump_json(payload)
+            print(f"错误：git add 失败：{out}", file=sys.stderr)
+            return 1
+        code, out = _git(root, "commit", "--only", "-m", str(msg), "--", *pending)
+        if code != 0:
+            payload.update({"ok": False, "error": f"git commit 失败：{out}"})
+            _dump_json(payload)
+            print(f"错误：git commit 失败：{out}", file=sys.stderr)
+            return 1
+        _, head = _git(root, "log", "-1", "--oneline")
+        payload.update({"ok": True, "committed": head})
+        _dump_json(payload)
+        return 0
+
+    print(_render_table(("小仓", "状态", "说明"), rows))
+    if not pending:
+        print("大仓快照已同步（无待补项）")
+        return 0
+    if not apply:
+        return _fail(
+            f"{len(pending)} 个小仓已提交但大仓快照未补：{'、'.join(pending)}\n"
+            "  补快照：nested-repos snapshot --apply --msg \"<与小仓提交对应的中文信息>\"\n"
+            "（小仓提交与大仓快照绑定，见 skill nested-repos §5.2.1）")
+    if not msg:
+        return _fail("--apply 须同时给 --msg \"<提交信息>\"（大仓提交信息须可追溯）")
+    code, out = _git(root, "add", "-A", "--", *pending)
+    if code != 0:
+        return _fail(f"git add 失败：{out}")
+    code, out = _git(root, "commit", "--only", "-m", str(msg), "--", *pending)
+    if code != 0:
+        return _fail(f"git commit 失败：{out}")
+    _, head = _git(root, "log", "-1", "--oneline")
+    print(f"已补大仓快照：{head}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

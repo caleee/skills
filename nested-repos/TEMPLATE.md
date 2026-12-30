@@ -39,6 +39,20 @@
 | 门禁 | 小仓提交前的构建/测试命令 |
 | IDE | 默认 Zed；写明面板固定选大仓 |
 
+## 配置模板（项目根 `.nested-repos.toml`）
+
+`cli/nested-repos snapshot` 读本文件（给机器读；`AGENTS.md` 声明段只给人／agent 读）：
+
+```toml
+[snapshot]
+# 小仓相对大仓的路径列表（每项须是含 .git 的嵌套仓）
+repos = [
+  "multi-tenant/mt-platform-service",
+  "multi-tenant/mt-platform-web",
+  "multi-tenant/mt-org-service",
+]
+```
+
 ## 可选：项目级检查命令
 
 若项目有统一脚本（`tz`／`make`／`pnpm`），可在声明段补一行：

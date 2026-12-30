@@ -34,6 +34,17 @@ git -C services/<name> checkout -b dev-<user> <main-branch>
 # 6) 构建门禁 + 基线提交（提交前弹选单确认）
 ```
 
+## CLI（`cli/nested-repos`）
+
+```bash
+nested-repos snapshot                     # 检查大仓快照是否已同步（缺省；有残留 ⇒ 退出码 1）
+nested-repos snapshot --apply --msg "…"   # 补齐大仓快照（大小仓快照绑定，§5.2.1）
+```
+
+- 配置：项目根 `.nested-repos.toml` 的 `[snapshot] repos = ["<大仓相对小仓路径>", …]`（模板见 [`TEMPLATE.md`](TEMPLATE.md)）。
+- 公共旗标：`--root DIR`（大仓根：`--root` → `NESTED_REPOS_ROOT` → 向上找 `.nested-repos.toml` → `.git`）／`--json`。
+- 判据与判定表见 [`SKILL.md`](SKILL.md) §5.2.1；小仓仍有未提交改动时该仓跳过（过程态）。
+
 ## 提交前 checklist（小仓）
 
 - [ ] 已弹选单并确认
