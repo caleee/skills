@@ -4,7 +4,7 @@
     {
       "name": "agent-doctor",
       "description": "本机多 agent 能力自检 — 一条命令核验全局指令分发、扩展加载、MCP 连通、软链、hooks、明文密钥",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "path": "agent-doctor/"
     },
     {
