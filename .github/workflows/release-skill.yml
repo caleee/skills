@@ -26,7 +26,7 @@ jobs:
         run: |
           set -e
           # 限制 skill 名格式，从源头杜绝命令注入与路径遍历
-          if ! echo "$SKILL" | grep -qE '^[a-zA-Z0-9_-]+$'; then
+          if ! [[ "$SKILL" =~ ^[a-zA-Z0-9_-]+$ ]]; then
             echo "::error::skill 名称只能包含字母、数字、下划线、连字符"
             exit 1
           fi
@@ -47,8 +47,8 @@ jobs:
         run: |
           set -e
           CURRENT=$(tr -d '[:space:]' < "${SKILL}/VERSION")
-          if ! echo "$CURRENT" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::VERSION 内容 '${CURRENT}' 不是合法 semver（应为 X.Y.Z）"
+          if ! [[ "$CURRENT" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::VERSION 内容 '${CURRENT}' 不是合法 semver（应为 X.Y.Z，无前导零）"
             exit 1
           fi
           IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
@@ -74,9 +74,11 @@ jobs:
         run: |
           set -e
           echo "${NEW}" > "${SKILL}/VERSION"
+          # 同 commit 重生成派生清单 skills.json（VERSION 变了 → skills.json 必须同步，否则 gen_skills_json --check 会红）
+          python3 scripts/gen_skills_json.py
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "${SKILL}/VERSION"
+          git add "${SKILL}/VERSION" skills.json
           git commit -m "chore(${SKILL}): release v${NEW} [skip ci]"
           git push
           git tag "${TAG}"

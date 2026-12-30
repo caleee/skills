@@ -12,7 +12,7 @@
 | **Tag** | git tag，格式 `<skill>-v<version>`（如 `commit-message-v0.1.4`），标识某 skill 的一次发布 | — |
 | **Release** | GitHub Release，附 zip 资产 + skill 用途简介（来自根 `.md` frontmatter 的 `description`） | — |
 | **包（zip）** | Release 的资产，用 `git archive` 生成，含 `<name>.md` + `<name>/` 的所有 git tracked 文件 | — |
-| **bump commit** | 发版时由 `github-actions[bot]` 产生的自动提交，更新 VERSION 文件，message 格式 `chore(<skill>): release v<ver> [skip ci]` | — |
+| **bump commit** | 发版时由 `github-actions[bot]` 产生的自动提交，更新 VERSION 文件与派生清单 `skills.json`，message 格式 `chore(<skill>): release v<ver> [skip ci]` | — |
 | **description** | skill 根 `.md` frontmatter 中的 `description` 字段，作为 Release 说明的 skill 用途简介 | — |
 | **持久化 plan（plan-persist）** | 复杂任务的执行看板：先落盘再开工（载体 `.agents/plans/`；触发条件与骨架见 `plan-persist` skill） | planning / planning-plan / 计划文档（泛称） |
 | **业务类型目录（biz dir）** | `.agents/plans/` 下的第一层分组（自由命名，如 `mt`/`fp`/`infra`）；`NN` 在组内自增（何时可省略见 skill） | 分类/子目录（泛称） |

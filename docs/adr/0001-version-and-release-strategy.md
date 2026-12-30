@@ -2,6 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-07-24
+- 修订：2026-12-30 bump commit 同批重生成并提交 `skills.json`；发布触发委托 agent（`scripts/release.sh`，`gh workflow run`）——见 ADR-0010
 
 ## 背景
 
@@ -25,9 +26,12 @@
 
 ### 3. 发布流程
 
-1. `workflow_dispatch` 手动触发，文本输入 skill 名。
+> 修订（2026-12-30，见 ADR-0010）：可由 `scripts/release.sh <skill>` 委托触发（内部 `gh workflow run`），
+> 第 3 步 bump 同时重生成并提交派生清单 `skills.json`；发版后脚本自动 `merge --ff-only` 拉回 bump commit。
+
+1. `workflow_dispatch` 手动触发，文本输入 skill 名（或经 `scripts/release.sh <skill>` 委托触发）。
 2. workflow 校验 `<name>.md` + `<name>/` + `<name>/VERSION` 三者存在，且 VERSION 内容是合法 semver。
-3. 读取 VERSION，patch +1，写回文件。
+3. 读取 VERSION，patch +1，写回文件，并重生成派生清单 `skills.json`。
 4. `github-actions[bot]` 提交 bump（`chore(<skill>): release v<ver> [skip ci]`）并 push。
 5. 在新 commit 上打 tag `<skill>-v<ver>` 并 push。
 6. 用 `git archive` 打 zip 包（仅 git tracked 文件，含 `<name>.md` + `<name>/`）。

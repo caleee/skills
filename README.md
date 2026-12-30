@@ -55,9 +55,9 @@ git clone https://github.com/caleee/skills ~/repository/skills
 
 ## 给维护者
 
-新增 skill 需同时满足仓库规范与发布机制，详见 [AGENTS.md](AGENTS.md) 与 `docs/adr/0001-version-and-release-strategy.md`。
+新增 skill 需同时满足仓库规范与发布机制，详见 [AGENTS.md](AGENTS.md) 与 `docs/adr/0001-version-and-release-strategy.md`（发布触发与 bump 修订见 `docs/adr/0010`）。
 
-简要步骤：建 `<name>.md`（单行 description）+ `<name>/SKILL.md`/`AGENT.md`/`VERSION`（`0.1.0`）→ `git add` 全部跟踪 → 更新 `AGENTS.md`/`README.md` 索引 → Actions `Release Skill` 填 skill 名发布。
+简要步骤：建 `<name>.md`（单行 description）+ `<name>/SKILL.md`/`AGENT.md`/`VERSION`（`0.1.0`）→ `git add` 全部跟踪 → 更新 `AGENTS.md`/`README.md` 索引 → 用户点名 skill 后执行 `scripts/release.sh <skill>` 发布（触发 Actions `Release Skill` 并自动拉回 bump commit；网页手动触发仍可兜底，发版后自行 `git pull --ff-only`）。
 
 ## 词汇
 

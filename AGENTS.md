@@ -1,6 +1,6 @@
 # AGENTS.md — for agents working in this repo
 
-> 协作语言先读 [`CONTEXT.md`](CONTEXT.md)；发布机制详见 [`docs/adr/0001-version-and-release-strategy.md`](docs/adr/0001-version-and-release-strategy.md)。
+> 协作语言先读 [`CONTEXT.md`](CONTEXT.md)；发布机制详见 [`docs/adr/0001-version-and-release-strategy.md`](docs/adr/0001-version-and-release-strategy.md)（发布触发与 bump 内容已被 [`docs/adr/0010`](docs/adr/0010-release-trigger-delegation.md) 修订）。
 
 ## 仓库类型
 
@@ -64,8 +64,10 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 ## VERSION 与发布
 
 - `VERSION` 语义 `MAJOR.MINOR.PATCH`，每次发布 patch+1（不按 commit 类型分）
-- Tag ` <skill>-v<version>` 打在 bump commit 上，bump 由 `github-actions[bot]` 提交 `chore(<skill>): release v<ver> [skip ci]`
-- 修改仅影响发布机制时，同步更新 `docs/adr/0001` 与本文件
+- **发布触发**：仅当用户明确点名某 skill 时，agent 执行 `scripts/release.sh <skill>`（内部 `gh workflow run release-skill.yml --ref main -f skill=<skill>`）；支持 `--dry-run`（只校验并打印计划命令，不触网）与 `--no-wait`。不得自行决定发布
+- **workflow 自动升版并提交（保留）**：`release-skill.yml` 在远端原子完成 **bump `VERSION` → 重生成 `skills.json` → commit `chore(<skill>): release v<ver> [skip ci]` → tag `<skill>-v<ver>` → 打包 zip → 建 Release**；bump 由 `github-actions[bot]` 提交，Tag 打在 bump commit 上
+- **发版后同步**：`scripts/release.sh` 等待 run 成功后自动 `git fetch --tags origin main && git merge --ff-only origin/main` 把 bump commit（`<skill>/VERSION` + `skills.json`）拉回本地并校验版本；若用 GitHub 网页/裸 `gh workflow run` 手动触发，需自行 `git pull --ff-only` 拉回版本文件。真实触发要求 `main` 分支、工作区干净、本地与 `origin/main` 齐平（领先或落后都拒绝）
+- 修改仅影响发布机制时，同步更新 `docs/adr/0001` 与本文件（见 `docs/adr/0010`）
 
 ## 回归网
 
@@ -88,7 +90,8 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 - **报告落点**：`.agents/reviews/`（同样不入仓）
 - **红线**（托管模式同样不做）：
   - **不手改 `<name>/VERSION`**——版本号由 `release-skill.yml` bump，手改会让文件与 tag 对不上
-  - **不 push、不打 tag、不 `workflow_dispatch` 发布**——发布是人的动作（Release body 常需人工补行为变更）
+  - **发布须用户点名**——仅当用户明确点名某 skill 时才可执行 `scripts/release.sh <skill>`（内部 `gh workflow run release-skill.yml --ref main -f skill=<skill>`）；agent 不得绕过脚本用裸 `gh workflow run` 或网页触发（网页/裸触发仅作人工兜底，发版后自行 `git pull --ff-only`）；不得自主决定发布；不在本地手打 tag；不 dispatch 除 `release-skill.yml` 外的 workflow；流水线收尾不自动触发发布
+  - **push 边界**——普通 `git push` 沿用既有约定（用户指示 / 个人仓精确推送预授权）；发布提交与 tag 由远端 workflow（`github-actions[bot]`）推送，不手工 push/tag 模拟发布
 
 ## 完成检查清单
 
