@@ -4,6 +4,9 @@
 - `skills.json` 是**派生**物：断言它与真源（各 `<name>.md` frontmatter ＋ `<name>/VERSION`）
   **逐字一致**——漂移即红（防止加 skill／改 description 忘了重生成）。
 - 每个 skill 单元结构完整（`SKILL.md`／`AGENT.md`／`VERSION`，名合法、版本合法）。
+- 根索引同步：每个 skill 必须出现在 `AGENTS.md` 清单与 `README.md` 表格；`.architecture-guide.toml`
+  的 `[modules]` 必须与 skill 目录一一对应且 `allowed = []`（防 md-bundle 式漏登）。
+- 所有 `*/cli/*` 入口 `--help` 可解析（命令面冒烟）。
 - `install.sh`：`--list` 可用、能把 skill 软链进临时工程、遇到**实体副本**拒绝覆盖、支持 `--from-file`。
 
 运行：`python3 -m unittest discover -s tests -v`
@@ -14,7 +17,9 @@ import importlib.machinery
 import importlib.util
 import re
 import subprocess
+import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -55,6 +60,43 @@ class TestManifest(unittest.TestCase):
     def test_name_matches_dir(self):
         for s in gen.collect(ROOT):
             self.assertEqual(s["path"], f"{s['name']}/")
+
+
+class TestRootIndexesSync(unittest.TestCase):
+    def test_root_indexes_list_every_skill(self):
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for s in gen.collect(ROOT):
+            name = s["name"]
+            self.assertRegex(
+                agents, rf"(?m)^\| {re.escape(name)} \| `{re.escape(name)}\.md` \| `{re.escape(name)}/` \|",
+                f"AGENTS.md Skill 清单缺 {name}")
+            self.assertIn(f"[{name}]({name}.md)", readme, f"README.md Skills 表缺 {name}")
+
+    def test_arch_declaration_modules_match_skills(self):
+        cfg = tomllib.loads((ROOT / ".architecture-guide.toml").read_text(encoding="utf-8"))
+        mods = cfg.get("modules", {})
+        skills = {s["name"] for s in gen.collect(ROOT)}
+        self.assertEqual(set(mods), skills,
+                         ".architecture-guide.toml [modules] 与 skill 目录不一致（增删 skill 时同步）")
+        for name, spec in mods.items():
+            self.assertEqual(spec.get("paths"), [f"{name}.md", f"{name}/**"])
+            self.assertEqual(spec.get("allowed"), [], f"{name} 不应允许跨 skill 依赖")
+        self.assertEqual(cfg.get("checks"),
+                         {"layer_violations": "off", "cycles": "off", "framework_leaks": "off"},
+                         "本仓无 import 级边界，[checks] 三类应保持 off（改由 tests/ 守）")
+
+
+class TestCliSurface(unittest.TestCase):
+    def test_every_cli_help_runs(self):
+        clis = sorted(p for p in ROOT.glob("*/cli/*")
+                      if p.is_file() and "__pycache__" not in p.parts)
+        self.assertTrue(clis, "至少应枚举到一个 CLI 入口")
+        for p in clis:
+            r = subprocess.run([sys.executable, str(p), "--help"],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0,
+                             f"{p.relative_to(ROOT)} --help 失败: {r.stderr[:300]}")
 
 
 class TestInstallScript(unittest.TestCase):

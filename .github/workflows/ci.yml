@@ -26,9 +26,17 @@ jobs:
 
       - name: 校验各 CLI 可解析（语法与命令面）
         run: |
-          python3 llm-wiki/cli/llmwiki --help >/dev/null
-          python3 office-docs/cli/office-docs --help >/dev/null
+          # 自动枚举全部 CLI：*/cli/*（无扩展名 Python 单文件）+ 各 skill 的 scripts/ 入口
+          for f in */cli/*; do
+            [ -f "$f" ] || continue
+            case "$f" in *__pycache__*) continue ;; esac
+            echo "check $f"
+            python3 "$f" --help >/dev/null
+          done
           python3 architecture-guide/scripts/arch_check.py --help >/dev/null
+          bash -n agent-doctor/scripts/doctor.sh
+          bash agent-doctor/scripts/doctor.sh --help >/dev/null
+          python3 architecture-guide/scripts/arch_check.py validate-config --config .architecture-guide.toml
 
       - name: 校验 skills.json 与真源一致（防清单漂移）
         run: python3 scripts/gen_skills_json.py --check

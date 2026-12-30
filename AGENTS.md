@@ -6,6 +6,17 @@
 
 Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。每个 skill 可独立发布：根 `<name>.md` + 同名目录 `<name>/`。
 
+## 架构（architecture-guide 声明）
+
+> 判据来自 `architecture-guide` skill，本节只给本项目的取值（机器可读版 `.architecture-guide.toml`）。
+
+- **风格**：modular-monolith（单仓多包，**每个 skill 是一个独立发布单元**）
+- **依赖规则**：skill 间**禁止代码依赖**（各自可独立发布、自包含）；根支撑（`scripts/`、`tests/`、`install.sh`、`.github/`、`docs/`）可读取 skill；skill 发布包（`<name>.md` + `<name>/`）不得反向依赖仓根（`git archive` 打包边界保证）
+- **目录约定**：可执行入口放 `cli/<name>`（无扩展名 Python 单文件，8 个）或 `scripts/*.py|*.sh`（例外：`agent-doctor/scripts/doctor.sh`、`architecture-guide/scripts/arch_check.py`）
+- **已知取舍**（详见 `docs/adr/0009`）：大单文件 CLI（office-docs ≈3.5k 行、llm-wiki ≈1.3k 行）暂不拆分；测试以 CLI 公开面 + `SourceFileLoader` 直载并存；跨 skill 文档互引仅作路由/边界说明，不构成代码依赖；架构证据摘要入 `docs/architecture-guide/`，详版 pilot/评审报告留 `.agents/`（不入仓）
+- **机器可读配置**：`.architecture-guide.toml`（`[modules]` 每 skill 一项、`allowed = []`；`[checks]` 三类 AST 检查关掉，由 `tests/` 清单/结构/索引同步测试代守）
+- **决策记录**：`docs/adr/`
+
 ## Skill 清单
 
 | Skill | 索引 | 实现目录 | 一句话 |
@@ -16,6 +27,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 | agent-doctor | `agent-doctor.md` | `agent-doctor/` | 本机多 agent 能力自检 — 全局指令/扩展加载/MCP/软链/hooks/密钥 |
 | agent-pipeline | `agent-pipeline.md` | `agent-pipeline/` | 跨 agent 工作流水线编排 — 七环闸门/中途接入/多计划串行与上下文卫生/无人值守托管 |
 | llm-wiki | `llm-wiki.md` | `llm-wiki/` | 知识库体系与文档站工具链 — 三层模型/目录四理念/落库分流/lint·drift·nav CLI |
+| md-bundle | `md-bundle.md` | `md-bundle/` | Markdown 交付包工具链 — md 目录打包为 UTF-8 zip、离线 VitePress 站点、产物校验（编码/属性/断链） |
 | office-docs | `office-docs.md` | `office-docs/` | 办公文档零依赖定点编辑 — PPTX 文字/形状/表格/连线/图片精确改 · XLSX 读取与 md→xlsx · 只读模板基线 |
 | mysql-cli | `mysql-cli.md` | `mysql-cli/` | MySQL 访问与管理 — 连库/查询/脚本/表清单/采样/备份/批量导入（INSERT→DDL）/Flyway checksum 自检 |
 | redis-cli | `redis-cli.md` | `redis-cli/` | Redis 访问 — 连通探测 · 任意命令透传 · 键枚举 |
@@ -33,6 +45,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 - **`<name>/` 内其他文件**：仅放运行时依赖的文档/代码
 - **根 `AGENTS.md`（本文件）**：仓库级 agent 约束与清单
 - **根 `CONTEXT.md`**：共享词汇与边界（`Skill`/`VERSION`/`plan-persist`/五态机等）
+- **根 `.architecture-guide.toml`**：机器可读架构声明（`[modules]` = 每个 skill 一项；见 `## 架构` 段）
 - **`docs/adr/`**：架构决策；`docs/{skill}/`：skill 参考文档（运行时不依赖）
 
 ## 结构硬约束（新增 skill 必满足，否则 `release-skill.yml` 校验失败）
@@ -41,6 +54,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 - 根 `<name>.md` 的 `description` 必须单行
 - 目录内所有文件必须 `git add` 跟踪（发布用 `git archive` 仅打包 tracked 文件）
 - 首次发布前必须手动创建 `<name>/VERSION`（`0.1.0`，无 `v` 前缀，单一事实源）
+- 新增/删除 skill 时同步：`AGENTS.md` 清单、`README.md` 表格、`.architecture-guide.toml` `[modules]`（三者均由 `tests/test_skills_manifest.py` 锁住），并重生成 `skills.json`
 
 ## 清单与安装
 
@@ -81,7 +95,8 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 1. `<name>.md` 含 `name` + 单行 `description`，正文仅一句指引
 2. `<name>/` 含 `AGENT.md` + `SKILL.md` + `VERSION`（合法 semver）
 3. 目录内文件已全部 `git add`
-4. `AGENTS.md`（本文件）与 `README.md` 索引已同步
+4. `AGENTS.md`（本文件）与 `README.md` 索引已同步（`tests/test_skills_manifest.py` 已锁，勿只手改）
 5. `CONTEXT.md` 词汇已对齐新增术语
 6. `python3 -m unittest discover -s tests` 全绿（本批改动含 CLI 时）
 7. `python3 scripts/gen_skills_json.py --check` 绿（新增/改 skill 后已重生成 `skills.json`）
+8. `.architecture-guide.toml` `[modules]` 与 skill 目录同步（`tests/test_skills_manifest.py` 已锁）

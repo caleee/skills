@@ -25,6 +25,7 @@
 - **AG-15-18** **SwiftUI / Apple 多平台**：领域/状态放独立 **Swift Package**（`Package.swift`，可单测），App 只做视图与平台胶水；Widgets/扩展独立 target；示例仓停更信号要纳入时效判断。
 - **AG-15-19** **C 跨平台/图形/嵌入式库**：公有头（`include/.../x.h`）与私有头（`internal.h`）分离；跨平台后端用**函数指针表/回调结构**（如 `_GLFWplatform`、`lfs_config`）作依赖反转；条件编译/build-tag 变体集中隔离。
 - **AG-15-20** **Rust 工作区/库**：workspace 拆 crates（core/macros/stream/util/test 等）；**feature flags 作编译期能力边界**（`default=[]`、`full` 显式列）；集成测试独立目录；crate 依赖按能力单向（matcher→searcher→printer→cli）。
+- **AG-15-21** **Skill 集合 / 文档型单仓（包式发布）**：无 import 级分层边界（包间零代码依赖）时，**边界＝发布单元**——每包 `<pkg>.md + <pkg>/ + VERSION` 自包含、可独立打包；用**派生清单**（如 `skills.json`）＋结构测试锁「包结构完整 / 根索引同步 / 架构声明 `[modules]` 同步」作**适应度函数**，不强上 AST 层检查（`[checks]` 关）；人工根索引（README/AGENTS 表）与派生清单并存时须由测试锁一致，防漏登漂移。
 
 ## 技术栈默认分层映射（简表）
 
@@ -41,6 +42,7 @@
 | SwiftUI / Apple 多平台 | 领域包（Swift Package）＋ App 视图壳；扩展独立 target | AG-15-18 |
 | C 跨平台 / 图形库 | 公有/私有头分离；平台后端函数指针表（vtable/HAL） | AG-15-19 |
 | Rust 工作区 / 库 | workspace 拆 crates；feature flags 作编译期边界 | AG-15-20 |
+| Skill 集合 / 文档型单仓 | 边界＝发布单元；派生清单＋结构/索引同步测试作适应度函数 | AG-15-21 |
 
 ## 反面模式
 
@@ -50,7 +52,7 @@
 
 ## 实践观察（本机，单列）
 
-- 本机栈：tenant（Java/Maven + Vue/TS + Python）、本机知识库 CLI（Python stdlib）、forge（Go + 零构建 Vue CDN，工具以 `definition.json` 自动发现/通用渲染——插件式）、papr（Swift Package Core + App）。
+- 本机栈：tenant（Java/Maven + Vue/TS + Python）、本机知识库 CLI（Python stdlib）、forge（Go + 零构建 Vue CDN，工具以 `definition.json` 自动发现/通用渲染——插件式）、papr（Swift Package Core + App）、skills（文档型单仓，AG-15-21 来源：2026-12-30 自评审——无 import 边界时用清单/结构/索引同步测试代守边界，`[checks]` 关）。
 
 ## 来源
 
@@ -67,3 +69,4 @@
 - 权威源：Apple Developer, *SwiftUI* — https://developer.apple.com/documentation/swiftui
 - 权威源：littlefs — https://github.com/littlefs-project/littlefs ；GLFW — https://github.com/glfw/glfw （HAL/平台后端函数指针）
 - 权威源：Tokio — https://github.com/tokio-rs/tokio （workspace crates / feature flags）
+- 实践观察（本机，单列）：AG-15-21 来自 2026-12-30 skills 仓自评审（文档/包型单仓，无 import 边界）

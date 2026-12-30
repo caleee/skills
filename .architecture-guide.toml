@@ -1,0 +1,81 @@
+# .architecture-guide.toml — skills 仓库架构声明（判据来自 architecture-guide skill，本文件只给取值）
+# 人类可读版见 AGENTS.md 的「## 架构（architecture-guide 声明）」段。
+
+[project]
+name = "skills"
+style = "modular-monolith"          # 单仓多包：每个 skill 是独立发布单元
+
+# 模块边界 = 发布单元边界：每个 skill 一项，allowed 为空 ⇒ 禁止 skill 间代码依赖。
+# 新增/删除 skill 时同步增删（tests/test_skills_manifest.py 校验本表与技能目录一致）。
+# 根支撑（scripts/ tests/ install.sh .github/ docs/）可读取 skill，但不作为 skill 模块建模；
+# skill 发布包（<name>.md + <name>/）不得依赖仓根（由 git archive 打包边界保证）。
+
+[modules.agent-doctor]
+paths = ["agent-doctor.md", "agent-doctor/**"]
+allowed = []
+
+[modules.agent-pipeline]
+paths = ["agent-pipeline.md", "agent-pipeline/**"]
+allowed = []
+
+[modules.architecture-guide]
+paths = ["architecture-guide.md", "architecture-guide/**"]
+allowed = []
+
+[modules.commit-message]
+paths = ["commit-message.md", "commit-message/**"]
+allowed = []
+
+[modules.github-repo-search]
+paths = ["github-repo-search.md", "github-repo-search/**"]
+allowed = []
+
+[modules.http-probe]
+paths = ["http-probe.md", "http-probe/**"]
+allowed = []
+
+[modules.llm-wiki]
+paths = ["llm-wiki.md", "llm-wiki/**"]
+allowed = []
+
+[modules.md-bundle]
+paths = ["md-bundle.md", "md-bundle/**"]
+allowed = []
+
+[modules.mysql-cli]
+paths = ["mysql-cli.md", "mysql-cli/**"]
+allowed = []
+
+[modules.nested-repos]
+paths = ["nested-repos.md", "nested-repos/**"]
+allowed = []
+
+[modules.obscura]
+paths = ["obscura.md", "obscura/**"]
+allowed = []
+
+[modules.office-docs]
+paths = ["office-docs.md", "office-docs/**"]
+allowed = []
+
+[modules.plan-persist]
+paths = ["plan-persist.md", "plan-persist/**"]
+allowed = []
+
+[modules.redis-cli]
+paths = ["redis-cli.md", "redis-cli/**"]
+allowed = []
+
+[modules.svc-ops]
+paths = ["svc-ops.md", "svc-ops/**"]
+allowed = []
+
+# 本仓无 import 级分层边界（skill 间零代码依赖、无外部框架），三类 AST 检测关掉；
+# 适应度函数改由 tests/ 的清单/结构/索引同步测试承担（见 docs/adr/0009）。
+[checks]
+layer_violations = "off"
+cycles = "off"
+framework_leaks = "off"
+
+[adr]
+dir = "docs/adr"
