@@ -25,7 +25,6 @@
 - **AG-05-13** 主动用领域分析定边界、再把**团队所有权对齐到边界**（别让组织图/技术选型被动塑造架构）；一个团队管多个无关上下文、或一个上下文跨多团队 → 重审边界或团队结构（Conway）。
 - **AG-05-14** 战术 DDD 的职责边界（Evans）：**Aggregate**＝一致性边界，唯一入口是聚合根；**Repository**＝以通用语言表达的聚合查询接口（隐藏 DB 技术）；**Factory**＝封装复杂聚合/值对象创建；**Domain Event**＝领域专家关心的已发生事实（过去式）。
 - **AG-05-15** **Modules 是模型的一部分**：按领域概念命名（用通用语言），高内聚低耦合；不按技术层/团队分工随意切。
-
 - **AG-05-16** **战术 DDD 细则**（MS Learn）：Entity 有身份、按身份判同、**封装行为**（业务规则/状态迁移在实体内，避免贫血领域模型）；**Value Object 默认优先**（无身份、不可变、无副作用方法）；**Aggregate 小而内聚、跨聚合只按 ID 引用、跨聚合用最终一致+领域事件**（不跨聚合一个大事务）；**Domain Service** 跨多个聚合的无状态规则，**Application Service** 编排用例/管事务但不含业务逻辑；跨微服务的 **integration events** 在起源事务提交后异步发布。**原则：微服务不小于一个 aggregate、不大于一个 bounded context。**
 - **AG-05-17** **从领域模型推导微服务边界**（MS Learn）：从 bounded context 开始 → 看 aggregates（常是好候选）→ domain services（如协调工作流）→ 非功能需求（团队/数据/技术/扩缩/可用/安全）可拆或合；**验证标准**：单一职责、无 chatty calls、小团队可独立构建、无「必须一起部署」依赖、松耦合、避免数据一致性问题；存疑时**先从更粗粒度开始**（拆小比跨服务重构易）。
 
@@ -55,3 +54,5 @@
 - 权威源：Microsoft Azure Architecture Center, *Anti-Corruption Layer* — https://learn.microsoft.com/en-us/azure/architecture/patterns/anti-corruption-layer
 - 权威源：Microsoft Azure Architecture Center, *Strangler Fig* — https://learn.microsoft.com/en-us/azure/architecture/patterns/strangler-fig
 - 权威源：Vaughn Vernon, *Implementing Domain-Driven Design* (2013, Addison-Wesley)（目录 14 章 + App.A：Domains/Subdomains/BC、Context Maps、Architecture（Hexagonal/SOA/REST/CQRS/ED/Fabric）、Entities/Value Objects/Services/Domain Events/Modules/Aggregates/Factories/Repositories、Integrating BCs、Application）— https://www.informit.com/store/implementing-domain-driven-design-9780321834577
+- 权威源：Microsoft Learn, *Tactical DDD* — https://learn.microsoft.com/en-us/azure/architecture/microservices/model/tactical-domain-driven-design
+- 权威源：Microsoft Learn, *Microservice Boundaries* — https://learn.microsoft.com/en-us/azure/architecture/microservices/model/microservice-boundaries

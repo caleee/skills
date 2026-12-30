@@ -50,6 +50,9 @@ class TestArchitectureGuideStructure(unittest.TestCase):
     def test_required_files(self):
         for f in ("SKILL.md", "AGENT.md", "TEMPLATE.md", "VERSION",
                   "references/sources.md", "references/glossary.md",
+                  "references/architecture-guide.schema.json",
+                  "references/review-report.template.md", "references/adr.template.md",
+                  "scripts/arch_check.py",
                   "flows/design.md", "flows/refactor.md", "flows/review.md"):
             self.assertTrue((PKG / f).is_file(), f"缺少 {f}")
         ver = (PKG / "VERSION").read_text(encoding="utf-8").strip()
@@ -87,6 +90,32 @@ class TestArchitectureGuideStructure(unittest.TestCase):
             total += len(nums)
         self.assertGreaterEqual(total, 200, "判据总数异常偏少")
 
+    def test_one_ag_definition_per_line(self):
+        bad = []
+        for f in sorted(BLOCKS.glob("*.md")):
+            for no, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+                if "**AG-" in line:
+                    ids = AG_ID.findall(line)
+                    if len(ids) != 1 or not line.startswith("- **AG-"):
+                        bad.append(f"{f.name}:{no}")
+        self.assertEqual(bad, [], f"每行应只有一条行首 AG 定义: {bad}")
+
+    def test_self_contained_no_third_party_skill_mentions(self):
+        banned = (
+            "agent-pipeline", "llm-wiki", "plan-persist", "grilling", "nathankim0",
+            "omaromar", "diogoX451", "diogo", "PanGan21", "wshobson", "VoltAgent",
+            "contains-studio", "google-cloud-waf", "aws-well-architected-review",
+        )
+        hits = []
+        files = [ROOT / "architecture-guide.md", *PKG.rglob("*.md"),
+                 *PKG.rglob("*.json"), *PKG.rglob("*.py")]
+        for f in files:
+            t = f.read_text(encoding="utf-8")
+            for b in banned:
+                if b in t:
+                    hits.append(f"{f.relative_to(ROOT)}: {b}")
+        self.assertEqual(hits, [], f"skill 不应提及外部/第三方 skill: {hits}")
+
     def test_ag_refs_resolve(self):
         defined = {f"AG-{b}-{n}" for b, n in
                    AG_ID.findall("".join(f.read_text(encoding="utf-8")
@@ -119,6 +148,17 @@ class TestArchitectureGuideStructure(unittest.TestCase):
             self.assertTrue(len(t) > 300, f"flows/{name} 过短")
             for ref in re.findall(r"blocks/(\d\d-[a-z0-9-]+\.md)", t):
                 self.assertTrue((BLOCKS / ref).is_file(), f"flows/{name} 引用不存在: {ref}")
+
+    def test_root_and_skill_description_match(self):
+        root_fm = _frontmatter((ROOT / "architecture-guide.md").read_text(encoding="utf-8"))
+        skill_fm = _frontmatter((PKG / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual(root_fm.get("description"), skill_fm.get("description"),
+                         "根索引与 SKILL.md 的 description 应一致")
+
+    def test_ag_id_discipline_documented(self):
+        t = (PKG / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("不复用", t)
+        self.assertIn("已废弃", t)
 
     def test_repo_indexes_synced(self):
         for path in ("AGENTS.md", "README.md", "CONTEXT.md", "skills.json"):

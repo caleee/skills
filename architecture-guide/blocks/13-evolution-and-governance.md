@@ -18,9 +18,9 @@
 - **AG-13-11** **演进的工程前提**（Fowler）：快速资源供给、基础监控、快速部署、DevOps 文化；先跑少量服务/小步改动再扩张；别在大规模分布式上第一次试水。
 - **AG-13-12** **单体→微服务迁移模式**（Newman）：Strangler Fig（核心）/ UI Composition / Branch by Abstraction / Parallel Run / Decorating Collaborator / Change Data Capture；数据库拆分：过渡（Shared DB→Database View→Database Wrapping Service→DB-as-a-Service Interface）、所有权迁移（Synchronize Data In Application / Tracer Write）、切 schema（Split Table / 外键关系移入代码）、跨库事务→Saga；**增量而非大爆炸**，接受参照/事务完整性破坏与新故障模式。
 - **AG-13-13** **遗留代码改造先建安全网**（Feathers）：靠 **Seam Model**（seam＝不改调用点即可改变行为的位置；preprocessing / link / object seam + enabling point）与 **Dependency Breaking Techniques** 让代码可进入测试；区分 **Sensing（感知）** 与 **Separation（分离）**；常用手法 **Sprout Method / Sprout Class / Wrap Method / Programming by Difference**、先写 **characterization test** 钉住现状行为；目标是成本有效处理而非重写。
-
 - **AG-13-14** **架构决策三反模式**（Richards & Ford, Fundamentals Ch19）：**Covering Your Assets**（怕错拖延 → **last responsible moment** + 持续与开发团队协作）；**Groundhog Day**（不给完整理由导致反复重开 → 同时给技术理由与业务理由：成本/上市时间/满意度/战略定位）；**Email-Driven Architecture**（决策只躺在邮件里 → 决策放单一记录处，邮件只通知关心的人并链到该处）。
 - **AG-13-15** **弃用/下线（Deprecation）**（Google *Software Engineering at Google* Ch15）：代码是负债；弃用分 advisory（警告无截止）→ compulsory（有截止+执行）；**Warn**（可操作、相关；防 alert fatigue；只防新用法）→ **Migrate**（专职迁移团队 + LSC 批量改 + 渐进 in-place；靠静态分析/运行时日志/演练发现依赖）→ **Remove**（公开打破违规者；**反向防回流**：评审静态分析 + build visibility 白名单）；必须有明确 **process owner** 与专职团队；**design for deprecation from the start**；度量并记录生态成本。
+
 ## 现实取舍与常见例外
 
 - ADR 粒度：一决策一文件，宁可短；小决策合并进"常规决定"也可以。
@@ -53,3 +53,4 @@
 - 权威源：Mark Richards & Neal Ford, *Fundamentals of Software Architecture* Ch6 治理与适应度函数、Ch19 架构决策/ADR/反模式 — https://github.com/agung-ap/csi-book
 - 权威源：Ford/Richards/Sadalage/Dehghani, *Software Architecture: The Hard Parts* (2021)（目录：耦合/模块化/分解/数据所有权/Saga/合约/权衡分析）— https://github.com/nimil/SoftwareArchitecture-TheHardParts
 - 权威源：Evans《DDD Reference》Context Mapping/Core Domain — 见 `05` 来源
+- 权威源：Google, *Software Engineering at Google* Ch15（Deprecation）— https://abseil.io/resources/swe-book/html/ch15.html

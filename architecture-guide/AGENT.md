@@ -14,24 +14,11 @@
 
 ## 加载路线（不要全量加载）
 
-1. 读 `SKILL.md`（触发/分级/索引）
-2. 选一条 `flows/<flow>.md`
-3. 只读该流程"按需加载"列出的 `blocks/NN-*.md`
-4. 需要溯源时查 `references/sources.md`；术语拿不准查 `references/glossary.md`
+按 `SKILL.md §1`：读 SKILL → 判 Tier（§2）→ 选一条 `flows/` → 只读流程指向的 `blocks/`。溯源查 `references/sources.md`，术语查 `references/glossary.md`。
 
 ## 项目声明（判据来自 skill，取值来自项目声明）
 
-```markdown
-## 架构（architecture-guide 声明）
-- 风格：<clean | hexagonal | layered | modular-monolith | microservices | custom>
-- 层（由内到外）：<domain → application → adapters → infrastructure>
-- 依赖规则：<依赖只向内；跨模块/跨域只经 …>
-- 禁止依赖：<domain 层禁 …>
-- 机器可读配置：`.architecture-guide.toml`
-- 决策记录：`docs/adr/`
-```
-
-无声明 → 用默认模板并在输出中标注「未声明（使用默认模板）」。
+声明段与 `.architecture-guide.toml` 模板见 `TEMPLATE.md`；无声明 → 用默认模板并在输出中标注「未声明（使用默认模板）」。
 
 ## 输出约定
 
@@ -44,3 +31,16 @@
 - `references/sources.md` — 权威源索引（按块）
 - `references/glossary.md` — 术语表
 - `TEMPLATE.md` — `## 架构` 段 + `.architecture-guide.toml` 模板
+- `references/architecture-guide.schema.json` — 声明配置 schema（概念版；机器校验用 `scripts/arch_check.py validate-config`）
+- `references/review-report.template.md` — 评审报告模板 · `references/adr.template.md` — ADR 模板
+
+## 可选检测器（scripts/arch_check.py，Python stdlib，非强制）
+
+```bash
+python3 <skill>/scripts/arch_check.py validate-config --config .architecture-guide.toml
+python3 <skill>/scripts/arch_check.py check --root . [--json]
+```
+
+- 只做三类高确定性检查：`layer_violations`（跨层 import 不在 `[dependencies]` 允许表；`[modules.*].allowed` 同样校验跨模块依赖）、`framework_leaks`（`[forbidden]` 前缀出现在该层）、`cycles`（`[modules]` 模块级环；未配置 `[modules]` 时文件级环）；按 `[checks]` 的 `error|warn|off` 决定退出码。
+- 只写 `[layers]` 未写 `[dependencies]` 时视为不允许任何跨层依赖（与「未列即违规」一致）。
+- 只支持 Python 项目，导入根为项目根与 `src/`；其他布局/非 Python 栈用生态工具（见 `blocks/16-review-and-enforcement.md`）。

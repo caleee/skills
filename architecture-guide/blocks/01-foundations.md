@@ -15,6 +15,7 @@
 - **AG-01-08** 架构必须**可测试**：核心业务能在没有 UI / 数据库 / Web / 框架的情况下被测试。
 - **AG-01-09** 需求与约束未明时，不做不可逆的架构决策；已做的粘性决策要记录（ADR）并更新项目声明。
 - **AG-01-10** 结构与**团队规模匹配**：小团队可高效共写一个无明确组件边界的单体；多团队并行才必须切分清晰组件。
+- **AG-01-11** **团队拓扑**（Team Topologies）：4 种团队类型——**stream-aligned**（面向价值流的全栈团队）、**enabling**（赋能/辅导其他团队）、**complicated-subsystem**（复杂子系统专家）、**platform**（内部平台，按 X-as-a-Service 提供，遵循 Thinnest Viable Platform）；3 种交互模式——**collaboration**（协作，限时）、**X-as-a-Service**、**facilitation**（引导）；以**认知负荷**作为团队边界与平台设计的约束；"fix the handoffs, not just the teams"；避免 hybrid 团队类型。
 
 ## 现实取舍与常见例外
 
@@ -37,4 +38,5 @@
 
 - 书：CH1（设计与架构是什么）、CH2（两个价值维度）、CH15（什么是软件架构）、CH16（独立性）、CH19（策略与层次）、CH21（尖叫的架构/可测试性）
 - 权威源：SEI ATAM — https://www.sei.cmu.edu/library/architecture-tradeoff-analysis-method-collection/ （质量属性目标与权衡）
+- 权威源：Matthew Skelton & Manuel Pais, *Team Topologies* — https://teamtopologies.com/key-concepts （4 团队类型/3 交互模式/认知负荷）
 - 已核：ISO/IEC 25010 完整 9 特性（见 `11`）、DORA 交付度量（见 `12`）

@@ -43,3 +43,4 @@
 - 权威源：Shopify Engineering, *Deconstructing the Monolith* — https://shopify.engineering/shopify-monolith
 - 权威源：John Ousterhout, *A Philosophy of Software Design* — https://web.stanford.edu/~ouster/cgi-bin/aposd.php （深模块/复杂度）
 - 待补：各语言模块系统文档（Java module、Python packages）
+- 权威源：DORA, *Loosely coupled teams* — https://dora.dev/capabilities/loosely-coupled-teams/

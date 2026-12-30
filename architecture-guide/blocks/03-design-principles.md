@@ -13,7 +13,7 @@
 - **AG-03-05** **DIP**：依赖抽象而非具体；依赖稳定抽象；具体实现的创建交给工厂/DI（组合根见 `02` AG-02-08）。
 
 ### 组件聚合
-- **AG-03-06** **REP**：复用单元＝可发布/带版本的单元；**CCP**：同一原因、同一时刻变更的类放同一组件；**CRP**：不依赖不需要的东西（同 ISP）。三者有张力，按项目阶段调整重心（早期重 CCP 内聚，发布期重 REP/CRP）。
+- **AG-03-06** **REP**：复用单元＝可发布/带版本的单元；**CCP**：同一原因、同一时刻变更的类放同一组件；**CRP**：不依赖不需要的东西（**类比 ISP**）。三者有张力，按项目阶段调整重心（早期重 CCP 内聚，发布期重 REP/CRP）。
 
 ### 组件耦合与度量
 - **AG-03-07** **ADP（无依赖环）**：组件依赖图必须是 DAG；破环两法：DIP 反转依赖、抽新组件；环会把多个组件粘成一个、破坏独立发布。
@@ -21,6 +21,12 @@
 - **AG-03-09** **SAP（稳定抽象）**：稳定组件应抽象（`A = Na/Nc`），不稳定组件应具体。
 - **AG-03-10** **主序列**：`D = |A + I - 1| → 0` 为好；避免痛苦区 `(0,0)`（稳定且具体）与无用区 `(1,1)`（抽象但无人依赖）；平均 D 与方差可量化设计。
 - **AG-03-11** **深模块（deep module）**：小接口＋大实现；深度＝收益÷接口成本（接口是调用方每次要学的成本）；浅模块（很多小文件各自导出一点）制造难导航的依赖网；接口不是实现细节的镜像，而是调用方视角的承诺（书级；措辞参考二手笔记）。
+
+### 编程范式约束（CH3–6）
+- **AG-03-12** **编程范式约束**：**结构化编程**——用功能分解换**可推导/可证伪**，以测试验证（禁 goto 的不可控跳转）；**面向对象**——封装/继承只是包装，**多态才是依赖反转的根本力量**（让控制流与依赖方向脱钩，见 AG-02-03）；**函数式**——**不可变**优先、把可变状态隔离到组件/边界（事件溯源可只追加，见 `04` AG-04-07）。
+
+### 模块化度量补充（Fundamentals Ch3/7/10）
+- **AG-03-13** **模块化度量与分层细则**：**LCOM**（Lack of Cohesion in Methods，方法间内聚缺失的度量）；**connascence**（耦合强度谱系：静态/动态、弱/强——最强形式是重构驱动力）；**architecture quantum**（可独立部署、强耦合的架构单元，与 bounded context 关联）；**Layered 风格 closed/open layers**——层默认 **closed**（有隔离边界，只能调相邻下层），显式标记为 **open** 的层才允许旁路（layers of isolation；只有确需旁路才 open）。
 
 ## 现实取舍与常见例外
 
@@ -38,6 +44,7 @@
 
 ## 来源
 
-- 书：CH7–11（SOLID）、CH13（组件聚合）、CH14（组件耦合：ADP/SDP/SAP/主序列）
+- 书：CH3–6（编程范式：结构化/面向对象/函数式）、CH7–11（SOLID）、CH12（组件定义：可独立部署/发布单元）、CH13（组件聚合）、CH14（组件耦合：ADP/SDP/SAP/主序列）
 - 权威源：John Ousterhout, *A Philosophy of Software Design* (2nd ed. 2021) — https://web.stanford.edu/~ouster/cgi-bin/aposd.php （deep module）
 - 权威源：Shopify 模块化单体 — https://shopify.engineering/shopify-monolith （依赖图简单化、change locality）
+- 权威源：Mark Richards & Neal Ford, *Fundamentals of Software Architecture* Ch3（LCOM）/Ch7（connascence·architecture quantum）/Ch10（closed/open layers）— https://github.com/agung-ap/csi-book

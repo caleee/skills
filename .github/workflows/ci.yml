@@ -28,6 +28,7 @@ jobs:
         run: |
           python3 llm-wiki/cli/llmwiki --help >/dev/null
           python3 office-docs/cli/office-docs --help >/dev/null
+          python3 architecture-guide/scripts/arch_check.py --help >/dev/null
 
       - name: 校验 skills.json 与真源一致（防清单漂移）
         run: python3 scripts/gen_skills_json.py --check

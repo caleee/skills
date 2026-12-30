@@ -18,7 +18,7 @@
   - 文档/ADR/声明是否随变更更新 → 13、14
 - **AG-16-05** **把规则变成工具**：能用生态工具守的边界就配规则——Java: ArchUnit；Python: import-linter；JS/TS: dependency-cruiser（或 eslint-plugin-boundaries）；Ruby: Packwerk；.NET: NetArchTest。工具配置与项目声明（`.architecture-guide.toml`）一致。
 - **AG-16-06** **度量作线索不作红线**：I（不稳定性）/ A（抽象度）/ D=|A+I−1|（距主序列）用于定位可疑组件（如靠近痛苦区 (0,0)），不要卡门。
-- **AG-16-07** **检测脚本策略（首版）**：本 skill 首版**不含**内置脚本；用项目声明驱动生态工具或项目既有检查。若日后补脚本，只做高确定性族（layer_violations / framework_leaks / cycles，Python stdlib AST 参考实现），按 `[checks]` 开关启用。
+- **AG-16-07** **可选检测脚本**：本 skill 提供 `scripts/arch_check.py`（Python stdlib AST，读 `.architecture-guide.toml`；只做高确定性三类：`layer_violations` / `framework_leaks` / `cycles`；按 `[checks]` 开关启用，**非强制**）。非 Python 栈用生态工具（下表）；不用脚本也可按评审清单人工/工具检查。
 - **AG-16-08** **评审要看声明是否缺失**：未声明项目按默认模板评，并在报告里标「未声明（使用默认模板）」，建议补 `.architecture-guide.toml`。
 - **AG-16-09** **结构评审与代码风格分离**：命名/格式/复杂度交语言 lint；架构 finding 只谈依赖、边界、数据流、可测性、质量属性、演进风险。
 - **AG-16-10** **只报高价值项**：同类问题合并为一条（列出位置清单）；不让报告被低价值项淹没。（评审操作约定，经验）
@@ -29,6 +29,7 @@
 | 语言/生态 | 工具 | 守什么 |
 |---|---|---|
 | Java | ArchUnit | 层/包依赖方向、禁止依赖、注解/类不得出现 |
+| Python（内置可选） | `scripts/arch_check.py` | `[layers]/[dependencies]` 跨层违规、`[forbidden]` 框架泄漏、`[modules]` 模块级环或文件级环（读 `.architecture-guide.toml`） |
 | Python | import-linter | 分层 import 规则、禁止模块 import |
 | JS/TS | dependency-cruiser / eslint-plugin-boundaries | import 方向/禁止跨层/循环 |
 | Ruby | Packwerk | 常量引用/组件边界 |
@@ -38,7 +39,7 @@
 
 ## 机械初筛命令示例（grep 级，仅初筛；最终以 AST/工具为准）
 
-> 借鉴 nathankim0 skill 的 "Verify Mechanically"；按项目声明（`.architecture-guide.toml` 的层/禁止依赖）调整路径与模式。grep 有假阳/假阴，结果只作线索，不直接当 finding 证据。
+> 机械校验（Verify Mechanically）：按项目声明（`.architecture-guide.toml` 的层/禁止依赖）调整路径与模式。grep 有假阳/假阴，结果只作线索，不直接当 finding 证据。
 
 ```bash
 # ① 核心层反向引用外层（Java：domain 包 import adapter/infra —— 按声明改包名）
@@ -51,7 +52,7 @@ grep -rnE '(Mapper|RepositoryImpl|Jdbc|Sql)' src/main/java/ --include='*Controll
 grep -rnE '^\s*import\s+.*\.(entity|mapper|web)\.' src/main/java/ --include='*.java'
 ```
 
-## 常见症状排障表（借鉴 wshobson/agents architecture-patterns Troubleshooting）
+## 常见症状排障表
 
 | 症状 | 根因（候选判据） | 修法 |
 |---|---|---|
@@ -64,16 +65,9 @@ grep -rnE '^\s*import\s+.*\.(entity|mapper|web)\.' src/main/java/ --include='*.j
 
 > 症状表只作**定位线索**，判定仍按对应 AG 判据与证据。
 
-## 评审报告格式（与 flows/review.md 同）
+## 评审报告格式
 
-```
-## 架构评审报告 — <范围>（Tier N）
-### 阻断
-- [阻断] AG-02-04 @ path/File.java:42 — …。建议：…（证据：…）
-### 建议
-### 提示
-### 不确定 / 待确认
-```
+按 `references/review-report.template.md` 输出：开头**覆盖度声明**（范围/已覆盖/未覆盖/是否 PARTIAL），随后结论摘要与「阻断 / 建议 / 提示 / 不确定」分区。
 
 ## 实践观察（本机，单列）
 

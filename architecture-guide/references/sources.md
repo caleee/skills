@@ -9,19 +9,19 @@
 - 分级：🟢 ≤12 个月 · 🟡 1–3 年 · 🔴 >3 年（经典需时代注脚）· ⚪ 长期经典书 · ❓ 待核。
 - 关键版本：**ASVS 5.0.0（2025-05-30，5.0.1 计划中）** · **OpenAPI 3.2.1（2026-09-10）** · **AWS WAF 2026-11-16** · **Google Cloud Architecture Framework 2026-10-13** · **Zalando 2026-12-09** · **MS Azure REST API Guidelines 2026-10-30** · **Android 架构 2026-10-05** · **OTel Primer 2026-04-23**。
 - 需复核：**Fundamentals 笔记基于 1st ed.(2020)，2025 有第二版 → 对照复核**；ISO 25010 版本号待按正式渠道确认；ISO 42010 未取得（403）。
-- 完整审计见 `.agents/architecture-guide/freshness-audit.md`（不入仓）。
+- 完整时效审计为本地过程材料（不入仓）；本文件只保留结论摘要。
 
 ## 按块索引
 
 | 块 | 权威源（核心） |
 |---|---|
-| 01 基础 | SEI ATAM（质量属性权衡）· 书 CH1/2/15/16/19/21 |
+| 01 基础 | SEI ATAM（质量属性权衡）· **Team Topologies**（4 团队类型/3 交互模式/认知负荷）✅ · 书 CH1/2/15/16/19/21 |
 | 02 依赖规则/边界 | Alistair Cockburn, *Hexagonal Architecture (Ports and Adapters)* — https://alistair.cockburn.us/hexagonal-architecture/ ✅ · 书 CH17/18/22/24/25/26/28 |
-| 03 设计原则 | John Ousterhout, *A Philosophy of Software Design* — https://web.stanford.edu/~ouster/cgi-bin/aposd.php ◐（deep module）· Shopify 模块化单体 ✅ · 书 CH7–14 |
+| 03 设计原则 | John Ousterhout, *A Philosophy of Software Design* — https://web.stanford.edu/~ouster/cgi-bin/aposd.php ◐（deep module）· Fundamentals of Software Architecture（Ch3 LCOM / Ch7 connascence·quantum / Ch10 open-closed layers）✅ · Shopify 模块化单体 ✅ · 书 CH3–14（编程范式/SOLID/组件定义与度量） |
 | 04 架构风格 | Fowler *MonolithFirst* ✅ · Fowler *MicroservicePremium* ✅ · Shopify *Deconstructing the Monolith* ✅ · microservices.io patterns ✅ · Cockburn 六边形 ✅ · 书 CH22/27/34 |
 | 05 领域与用例 | Eric Evans *DDD* / DDD Reference — https://www.domainlanguage.com/ddd/reference/ ◐ · Microsoft Learn *Use Domain Analysis to Model Microservices* ✅ · MS *Anti-Corruption Layer* ✅ · 书 CH20/21/33 |
 | 06 代码组织 | Shopify *Deconstructing the Monolith* ✅ · Ousterhout APoSD ◐ · 书 CH34 |
-| 07 集成与契约 | MS *Anti-Corruption Layer* ✅ · MS *Use Domain Analysis*（OHS/PL/context map）✅ · microservices.io（Saga/Outbox/Idempotent/CQRS/Event Sourcing/Contract Test）✅ · Google API Improvement Proposals — https://google.aip.dev/ ◐ |
+| 07 集成与契约 | MS *Anti-Corruption Layer* ✅ · MS *Use Domain Analysis*（OHS/PL/context map）✅ · microservices.io（Saga/Outbox/Idempotent/CQRS/Event Sourcing/Contract Test/BFF·API Gateway）✅ · Zalando RESTful API Guidelines（含事件 §19–21）✅ · MS Azure REST API Guidelines ✅ · OpenAPI 3.2.1 ✅ · Google API Improvement Proposals — https://google.aip.dev/ ◐ |
 | 08 数据与持久化 | 书 CH23/30 · microservices.io（Database per Service/Saga/CQRS/Event Sourcing）✅ · MS *Use Domain Analysis* ✅ |
 | 09 Web/框架 | 书 CH23/26/31/32 · MS *Anti-Corruption Layer* ✅ |
 | 10 测试架构 | Ham Vocke, *The Practical Test Pyramid* — https://martinfowler.com/articles/practical-test-pyramid.html ✅ · microservices.io（契约测试）✅ · 书 CH23/28 |
@@ -29,7 +29,7 @@
 | 12 可观测性/运行 | *The Twelve-Factor App* — https://12factor.net/ ✅ · OpenTelemetry *Observability Primer* — https://opentelemetry.io/docs/concepts/observability-primer/ ✅ · 书 CH15/16 |
 | 13 演进与治理 | Fowler bliki *Architecture Decision Record*（Nygard 2011）— https://martinfowler.com/bliki/ArchitectureDecisionRecord.html ✅ · *Building Evolutionary Architectures*（fitness function）— https://evolutionaryarchitecture.com/ ✅ · MS *Strangler Fig* ✅ · MS *Anti-Corruption Layer* ✅ · 书 CH14/16 |
 | 14 文档与沟通 | Simon Brown, *C4 model* — https://c4model.com/ ✅ · arc42 — https://arc42.org/overview ✅ · Fowler ADR bliki ✅ |
-| 15 场景与栈 | 书 CH29（嵌入式）/CH34 · Cockburn 六边形 ✅ |
+| 15 场景与栈 | 书 CH29（嵌入式）/CH34 · Cockburn 六边形 ✅ · dbt/Kubernetes/SwiftUI/littlefs/GLFW/Tokio 官方文档或示例仓（见块内来源） |
 | 16 评审与执行 | Shopify（Packwerk）✅ · Vocke 测试金字塔 ✅ · 书 CH14/28 |
 
 ## 二轮补采（2026-12-29 已核，要点入各块「来源」节）
@@ -77,9 +77,9 @@
 - AWS Well-Architected Framework（6 支柱）：https://docs.aws.amazon.com/wellarchitected/latest/framework/welcome.html
 - Azure Well-Architected Framework（5 支柱）：https://learn.microsoft.com/en-us/azure/well-architected/pillars
 - Google Cloud Architecture Framework（6 支柱+跨支柱视角）：https://docs.cloud.google.com/architecture/framework
-- Google 官方 skill（google-cloud-solution-architecture / google-cloud-waf-*）：github.com/google/skills
-- AWS 官方 skill（aws-well-architected-review）：github.com/aws/agent-toolkit-for-aws
-- 社区竞品（nathankim0/omaromar9091/diogoX451/PanGan21）：见 `.agents/architecture-guide/benchmark-compare.md`（不入仓）
+- Google Cloud 官方架构评审资料：github.com/google/skills
+- AWS 官方 Well-Architected 评审资料：github.com/aws/agent-toolkit-for-aws
+- 社区对标实践（本地调研材料，不入仓）
 
 ## 竞品/精品源 — 第二轮（2026-12-30）
 
@@ -87,11 +87,13 @@
 - DORA Capability Catalog / Loosely coupled teams：https://dora.dev/capabilities/ · https://dora.dev/capabilities/loosely-coupled-teams/
 - OWASP SAMM：https://owaspsamm.org/about/
 - Software Engineering at Google（TOC / Deprecation）：https://abseil.io/resources/swe-book/html/toc.html · .../ch15.html
-- 社区竞品（wshobson/agents、VoltAgent、contains-studio）见 `.agents/architecture-guide/benchmark-compare.md`
+- 社区对标实践（第二轮；本地调研材料，不入仓）
 
 ## 待补核验清单（剩余）
 
 - Feathers characterization test 一手页码（仅二手）
+- 各语言模块系统文档（Java module、Python packages）
+- Kent C. Dodds Testing Trophy
 - ISO/IEC 42010；文档即代码工具链
 - 云厂商数据管线细目（Data Mesh 已覆盖数据架构层面）
 - 深模块精确措辞（二手笔记；作者页仅证实书与差异）

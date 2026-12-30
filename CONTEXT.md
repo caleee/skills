@@ -44,7 +44,8 @@
 | **github-repo-search（GitHub 项目搜索）** | 管 **GitHub 开源项目搜索与选型**的 skill：gh search repos 多查询合并去重/过滤排序 → gh api 取元数据 + latest release + README 摘要 → 对比推荐；WebSearch 仅候选不足时补线索并回 gh 验真。**只读、不装 MCP**，底层 `gh` CLI | GitHub 找项目 / 搜仓库（泛称） |
 | **skills.json** | 仓根的**机器可读** skill 清单（name/description/version/path）；由 `scripts/gen_skills_json.py` 从 `<name>.md` ＋ `<name>/VERSION` **派生**，`--check` 拦漂移 | — |
 | **软链安装（`install.sh`）** | 把本仓 skill 软链进工程（`.agents/skills/`＋`.claude/skills/`）的机制：**单一真源、改库即生效**；工程声明清单 `.agents/skills.txt`，快照 `.agents/skills.lock`。代价＝工程 clone 不自举（重跑补偿） | 复制入仓（旧法） |
-| **architecture-guide（架构指导）** | 管**软件架构判据/流程/声明**的 skill：三层结构 `SKILL.md`（路由）→ `flows/`（设计/重构/评审）→ `blocks/`（16 功能域知识块，按需加载）；判据 ID `AG-<块>-<条>`；取值来自项目声明（`AGENTS.md ## 架构` ＋ `.architecture-guide.toml`）；首版无内置脚本 | 架构规范/架构审查 skill（泛称） |
+| **architecture-guide（架构指导）** | 管**软件架构判据/流程/声明**的 skill：三层结构 `SKILL.md`（路由）→ `flows/`（设计/重构/评审）→ `blocks/`（16 功能域知识块，按需加载）；判据 ID `AG-<块>-<条>`；取值来自项目声明（`AGENTS.md ## 架构` ＋ `.architecture-guide.toml`）；内置可选检测脚本 `scripts/arch_check.py`（Python stdlib，非强制） | 架构规范/架构审查 skill（泛称） |
+| **AG-ID** | architecture-guide 的判据编号 `AG-<块号2位>-<条号2位>`（如 `AG-02-03`）：**稳定、不复用**；废弃不删除（标注 `（已废弃→…）`）；新增追加块末新号 | 判据编号（泛称） |
 
 ## 边界与引用
 

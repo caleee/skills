@@ -15,9 +15,9 @@
 - **AG-14-08** **对外出口层脱敏**：交付给外部/客户的产物不得带内部编号、决策链接、AI 字样、站外链接；出口层有清洗规则。
 - **AG-14-09** 文档随变更更新：改变架构的 PR 要同步更新架构声明/ADR/文档（评审检查项见 `16`）。
 - **AG-14-10** **C4 与 arc42 可组合**（C4 FAQ）：Context & Scope → System Context 图；Building Block View L1 → Container 图；L2 → Component 图；L3 → Code 图；C4 只描述静态结构（流程/状态机/领域/数据模型另配 UML/BPMN/ER）；大系统拆成多张同层同故事的简单图。
-
 - **AG-14-11** **arc42 文档要点**：§4 Solution Strategy（核心决策/技术选择/顶层分解/满足质量目标的方法，简短、指向其他节）；§8 Crosscutting Concepts（跨 building block 的共同实践/模式，集中一处支撑概念一致性，按需选主题，**不要覆盖全部**）；§10 Quality Requirements（质量树 + **质量场景**：使用场景 vs 变更场景；短格式 context/source-stimulus/metric；长格式 SEI 八项）；§11 Risks & Technical Debt（按优先级清单＋缓解措施建议）。
 - **AG-14-12** **文档质量是交付能力**（DORA *Documentation quality* 核心能力；*Software Engineering at Google* Ch10 Documentation）：文档质量与组织绩效/交付表现相关——文档应可发现、可维护、随代码更新；把文档当工程资产（评审/所有权/模板化），不是事后附件。
+
 ## 现实取舍与常见例外
 
 - 小项目不必写 arc42 全文：README（C4 Context+Container 两张图）＋几条 ADR 已够。
@@ -44,3 +44,5 @@
 - 书：CH21（架构主题）、CH33（组件架构示例）
 - 权威源：C4 FAQ（C4+arc42 组合映射）— https://c4model.com/faq ；arc42 §5 Building Block View — https://docs.arc42.org/section-5/
 - 待补：文档即代码工具链
+- 权威源：DORA, *Documentation quality* — https://dora.dev/capabilities/documentation-quality/
+- 权威源：Google, *Software Engineering at Google* Ch10（Documentation）— https://abseil.io/resources/swe-book/html/ch10.html

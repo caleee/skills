@@ -11,7 +11,7 @@ user-invocable: true
 ## 定位与边界
 
 - **管**：软件架构判据（依赖规则、边界、分层、模块化、领域/用例、代码组织、集成、数据、测试边界、质量属性、可观测性、演进、文档）＋ 三条流程（设计 / 重构 / 评审）＋ 项目架构声明。
-- **不管**：任务编排与流水线（→ `agent-pipeline`）；知识库体系与文档站（→ `llm-wiki`）；代码风格 lint（交给语言工具）；纯实现细节与琐碎改动（Tier 0，见 §2）。
+- **不管**：任务编排与流水线；知识库体系与文档站；代码风格 lint（交给语言工具）；纯实现细节与琐碎改动（Tier 0，见 §2）。
 - **自包含**：不依赖、不提及任何第三方 skill；判据全部在本目录内可溯。
 - **来源**：每块带「来源」节 — 权威一手源（著作/标准/官方文档）与《架构整洁之道》**同级**（更有力源可部分覆盖书）；本机实践观察单列、不冒充权威。
 - **稳定 ID**：每条判据有 `AG-<块号2位>-<条号2位>`（如 `AG-02-03`），跨块引用与评审报告均用 ID；ID 一旦发布不复用。
@@ -23,6 +23,7 @@ user-invocable: true
    - `flows/refactor.md` — 重构（结构变更 / 抽接口 / 拆模块 / 迁移遗留）
    - `flows/review.md` — 评审（架构评审 / code review / 质量轮）
    - `references/sources.md` — 权威源索引 · `references/glossary.md` — 术语表 · `TEMPLATE.md` — 项目声明模板
+   - `references/architecture-guide.schema.json` — `.architecture-guide.toml` 声明 schema · `references/review-report.template.md` — 评审报告模板 · `references/adr.template.md` — ADR 模板 · `scripts/arch_check.py` — 可选检测器
 
 ## §2 任务分级（先做，防过度工程）
 
@@ -66,13 +67,13 @@ user-invocable: true
 | 15 | `blocks/15-scenarios-and-stacks.md` | 场景/技术栈适配（Web/CLI/移动/嵌入式/数据·AI/dbt/K8s Controller/SwiftUI/Rust 工作区/C 跨平台库） |
 | 16 | `blocks/16-review-and-enforcement.md` | 评审清单、自动检测工具、度量、评审报告格式 |
 
-> 每块格式：`判据（AG-ID）` → `现实取舍/例外` → `反面模式` → `实践观察` → `来源`。条目以块内为准；本表只做索引。
+> 每块结构：必需节 `判据（AG-ID）` + `来源`；可选节 `现实取舍/例外`、`反面模式`、`实践观察`（无本机证据时省略）。条目以块内为准；本表只做索引。
 
 ## §5 项目声明（取值来自这里）
 
 - **项目侧声明**（模板见 `TEMPLATE.md`）：
   - `AGENTS.md` 的 `## 架构` 段 — 人类可读，每轮注入的指针（风格/层/依赖规则/禁止依赖/配置指针）
-  - 根目录 `.architecture-guide.toml` — 机器可读：`[layers]` / `[dependencies]` / `[forbidden]` / `[modules]` / `[checks]` / `[adr]`
+  - 根目录 `.architecture-guide.toml` — 机器可读：`[project]`（name/style）/ `[layers]` / `[dependencies]` / `[forbidden]` / `[modules]` / `[checks]` / `[adr]`
 - **无声明时**：走内置默认模板（Clean Architecture 四层 / 六边形端口适配器 / 分层 / 模块化单体），在输出里标注「未声明（使用默认模板）」并建议补声明。
 - 判据与流程读声明；**声明覆盖默认模板**。
 
@@ -81,9 +82,11 @@ user-invocable: true
 - 引用判据写 `AG-<块>-<条>`；评审 finding 四要素：**级别（阻断/建议/提示）＋ 判据 ID ＋ 位置证据（file:line/模块）＋ 建议修法**；不确定项单列，不硬判。
 - 权威源冲突：取更权威/更新源并在「来源」节并列溯源；原则与工程实践冲突：写**决策条件**，不写教条。
 - 「实践观察」必须标明，不与权威源混写。
+- 评审报告模板见 `references/review-report.template.md`；ADR 模板见 `references/adr.template.md`。
+- **AG-ID 纪律**：已发布 ID **不复用**；修改判据措辞可保留原 ID；废弃判据**不删除**（在块内标注 `（已废弃→…）` 保留 ID 供溯源）；新增判据**追加**到块末新号。
 
 ## §7 边界声明
 
-- 本 skill 只管架构判据/流程/声明；工作流由 `agent-pipeline` 编排、知识库体系由 `llm-wiki` 管。
+- 本 skill 只管架构判据/流程/声明；任务编排/流水线、知识库与文档站不在其范围。
 - 不依赖、不提及任何外部/第三方 skill；其思想可借鉴但本目录自包含。
-- 检测脚本：**首版无**；需要时按 `blocks/16-review-and-enforcement.md` 用生态工具（ArchUnit / import-linter / dependency-cruiser / Packwerk / NetArchTest）或后续评估补窄脚本。
+- 检测脚本（**可选、非强制**）：`scripts/arch_check.py`（Python stdlib，读 `.architecture-guide.toml`；只做 `layer_violations` / `framework_leaks` / `cycles` 三类高确定性项；按 `[checks]` 开关，error→退出码 1）。非 Python 栈用生态工具（ArchUnit / import-linter / dependency-cruiser / Packwerk / NetArchTest，见 `blocks/16-review-and-enforcement.md`）。
