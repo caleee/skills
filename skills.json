@@ -64,7 +64,7 @@
     {
       "name": "obscura",
       "description": "轻量隐身无头浏览器 — JS 渲染抓取、截图对比、CDP/MCP 自动化与反指纹采集",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "path": "obscura/"
     },
     {
