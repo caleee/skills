@@ -88,7 +88,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 - **门禁命令**：测试 `python3 -m unittest discover -s tests`；构建 无；文档 无
 - **审查基准**：该 skill 的最新 Release tag `<skill>-v<ver>`（＝上次对外发布的版本）
 - **报告落点**：`.agents/reviews/`（同样不入仓）
-- **红线**（托管模式同样不做）：
+- **红线**：
   - **不手改 `<name>/VERSION`**——版本号由 `release-skill.yml` bump，手改会让文件与 tag 对不上
   - **发布须用户点名**——仅当用户明确点名某 skill 时才可执行 `scripts/release.sh <skill>`（内部 `gh workflow run release-skill.yml --ref main -f skill=<skill>`）；agent 不得绕过脚本用裸 `gh workflow run` 或网页触发（网页/裸触发仅作人工兜底，发版后自行 `git pull --ff-only`）；不得自主决定发布；不在本地手打 tag；不 dispatch 除 `release-skill.yml` 外的 workflow；流水线收尾不自动触发发布
   - **push 边界**——普通 `git push` 沿用既有约定（用户指示 / 个人仓精确推送预授权）；发布提交与 tag 由远端 workflow（`github-actions[bot]`）推送，不手工 push/tag 模拟发布

@@ -1,5 +1,7 @@
 # ADR-0004: 跨 agent 工作流水线 Skill（agent-pipeline）
 
+> **已被 [ADR-0011](0011-pipeline-dsh-rewrite.md) 取代（2026-12-31）**：`agent-pipeline` 重写并改名为 `pipeline`（DSH 六环 + `dsh-pipeline` 插件硬门）；本 ADR 保留为历史。
+
 - 状态：已接受（grilling 10 轮收束）
 - 日期：2026-09-29
 - 前序：ADR-0001（版本与发布策略）、ADR-0002（plan-persist）、ADR-0003（根 agent 指令文件更名）
