@@ -44,7 +44,7 @@ user-invocable: true
 - **目的**：把未定口径问到共享理解，不边做边猜。
 - **进入证据**：`stage=align`。
 - **动作**：有口径未定 → 用 `ask_user_question` 追问（T3 中经 ACP elicitation 选项表单；多选/自定义均支持）。需要更严的拷问门时，用户可 `/grill hard`（`dsh-grill` 硬门：本轮无实答问题前禁状态变更工具）。
-- **退出判据**：无阻塞问题 → `pipeline action="advance"` 进入 `plan`。
+- **退出判据**：无阻塞问题 → `pipeline action="advance"` 进入 `plan`（本环无自动硬门；更严的问答约束由可选 `/grill hard` 提供）。
 - **痕迹位**：计划「缘起/裁决」段（可后补）。
 - **可重入**：新增未决项只问新的 frontier，不重开已决项。
 
@@ -68,7 +68,7 @@ user-invocable: true
 - **进入证据**：`stage=execute`。
 - **动作**：
   - 按计划范围改代码；超范围先回 ② 补计划。
-  - **验证先行**（按改动类型自动选）：有测试 → red→green；无测试 → 基线 before/after 对比；纯文档 → 写「无需运行验证」及理由。
+  - **验证先行**（按改动类型自动选，可参考 `tdd` skill）：有测试 → red→green；无测试 → 基线 before/after 对比；纯文档 → 写「无需运行验证」及理由。
   - 在计划 `## 执行记录` 追加：`- 验证: <cmd> → before <…> / after <…>`（或 `退出码 0` / `PASS`）。
   - 证据不足时不要进入下一环。
 - **退出判据（硬门）**：执行记录含验证证据（或文档豁免）→ `advance` 进入 `simplify`。
@@ -110,6 +110,7 @@ user-invocable: true
 ## 门禁语义
 
 - **硬拒绝**：`tools/pre-execute` 与 `pipeline advance` 直接拒绝并返回缺失项与可操作修复指令；模型**不得**自行绕过或改写门禁判据。
+- **`advance` 只能进下一环**：越级目标（如 align → finish）被拒；跳环续跑走 `start`（显式指定 `stage`）。
 - **用户逃生阀**：仅当**最近一条用户消息**含显式逃生语（「跳过 pipeline 门禁」「本次例外」「skip pipeline gate」等）时，`pipeline action="override"` 才被接受（记录原话与理由）；模型自说自话不算；下一个新用户回合自动清除 override。
 - **triage 重置**：每个新用户回合回到 `triage`；需要继续既有流水线时先 `classify` 再 `start`（可带 `planPath`/`stage`）。
 - **plan 阶段工具面**：只读工具 + 写计划目录；`bash`/`pwsh` 被拒（防止绕过路径检查）。
@@ -121,7 +122,7 @@ user-invocable: true
 |---|---|
 | `classify {level}` | 分诊：L0 → done；L1+ → align |
 | `start {planPath?, stage?}` | 接入/续跑：无 stage 时按计划痕迹 `detectStage`；否则落到指定环 |
-| `advance` | 校验当前环硬门并进入下一环；被拒时返回原因与修复指令 |
+| `advance` | 校验当前环硬门并进入**下一环**（越级会被拒；跳环续跑用 `start`）；被拒时返回原因与修复指令 |
 | `status` | 当前状态、`detectedStage`、`next`、`guidance` |
 | `override {reason}` | 用户显式逃生（校验最近用户原话，落痕） |
 
