@@ -1,6 +1,7 @@
 # ADR-0011: pipeline — DSH 六环工作流水线（agent-pipeline 重写与退役）
 
 - 日期：2026-12-31
+- 修订（2026-12-31）：入口改为「默认 idle、用户显式触发」，退役 triage / classify / L0–L3——见 ADR-0012
 - 前序：ADR-0004（agent-pipeline）
 - 依据：brain 计划 121（`.agents/plans/brain/121-dsh-pipeline-redesign.md`）
 

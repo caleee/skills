@@ -1,6 +1,6 @@
 ---
 name: pipeline
-description: DSH 工作流水线 — 六环（对齐→计划→执行→简化→审查→收尾）的顺序与硬门禁、任意环节接入续跑、取证与验证证据格式；硬门由 dsh-pipeline 插件执行，判据来自本 skill、取值来自项目声明
+description: DSH 工作流水线（默认 idle，仅用户显式 /pipeline 或明说走流水线才启用）— 六环（对齐→计划→执行→简化→审查→收尾）的顺序与硬门禁、任意环节接入续跑、取证与验证证据格式；硬门由 dsh-pipeline 插件执行，判据来自本 skill、取值来自项目声明
 user-invocable: true
 ---
 
@@ -19,16 +19,16 @@ user-invocable: true
 
 ## 入口：显式触发（插件强制）
 
-pipeline **默认不介入日常任务**：插件处于 `idle`，不重置、不分诊、不拦截任何工具；普通任务按常规方式直接做完。
+pipeline **默认不介入日常任务**：插件处于 `idle`，不重置、不分诊、不拦截工具、不要求任何流程动作；普通任务按常规方式直接做完。
 
-**仅当用户消息显式触发**时才进入六环（判据：`dsh-pipeline` 的 `lib.isTriggerUtterance`）：
+**仅当用户消息显式触发**时才进入六环（判据：`dsh-pipeline` 的 `lib.isTriggerUtterance`；判定前剥离 T3/DSH 注入块如 `<t3_code_instructions>`、`<system-reminder>`、`<user_request>`）：
 
-- `/pipeline` 斜杠命令（行首）：`/pipeline`、`/pipeline start`、`/pipeline <任务>`；或
-- 用户明确口语：「走流水线」「走 pipeline」「进入流水线」「启动流水线」等。
+- `/pipeline` 斜杠命令，位于**消息开头**：`/pipeline`、`/pipeline start`、`/pipeline <任务>`；或
+- 明确口语（祈使）：「走流水线」「走 pipeline」「进入流水线」「启动流水线」「开始流水线」「跑流水线」等。
 
-纯讨论（如「把 pipeline 改成显式调用」）与否定句（「不要走流水线」）**不触发**；**模型不得自行激活**——没有用户触发语时调 `pipeline action="start"` 会被拒（`PIPELINE_NOT_USER_TRIGGERED`），此时直接按普通任务处理即可。
+纯讨论（「把 pipeline 改成显式调用」「按 pipeline 规范来」）、疑问句（「为什么走流水线会卡住？」「要不要走流水线？」）、否定句（「不要走流水线」「不想走流水线」「没走流水线之前一切正常」）与非消息开头的 `/pipeline`（引用/代码块）**不触发**；**模型不得自行激活**——`idle`/`done` 下无当前用户回合的触发语时调 `pipeline action="start"` 会被拒（`PIPELINE_NOT_USER_TRIGGERED`），此时直接按普通任务处理即可。
 
-触发后插件自动把会话置为六环起点 `align` 并开启全部硬门：
+触发后插件自动把会话置为六环起点 `align` 并开启全部硬门（触发语绑定当前用户回合，跨回合不残留）：
 
 | 状态 | 含义 | 工具面 |
 |---|---|---|
@@ -37,7 +37,7 @@ pipeline **默认不介入日常任务**：插件处于 `idle`，不重置、不
 | `execute` → `finish` | 活跃后四环 | 工具全放行，`advance` 按硬门校验 |
 | `done` | 刚收尾 | 全放行；下一用户回合自动回 `idle` |
 
-- **生命周期**：显式触发后状态**跨用户回合保持**到 `done`；`done` 后自动回 `idle`（下一次 `/pipeline` 重新激活）。用户中途说「退出流水线 / 停止 pipeline / 不用走流水线了」→ 回 `idle`；模型不得自行退出（`pipeline action="stop"` 会被拒 `STOP_NOT_USER_AUTHORIZED`）。
+- **生命周期**：显式触发后状态**跨用户回合保持**到 `done`；`done` 后自动回 `idle`（下一次显式触发重新激活）。用户中途说「退出流水线 / 停止 pipeline / 不用走流水线了 / 停止走流水线」→ 回 `idle`（新回合或同回合文本变化都生效）；模型不得自行退出（`pipeline action="stop"` 仅在最近用户原话含退出语时生效，否则拒 `STOP_NOT_USER_AUTHORIZED`；`idle`/`done` 下 `stop` 幂等返回 ok）。
 - **续跑**：`pipeline action="start"`（带 `planPath` 时按计划文件痕迹自动定位；或显式 `stage="<环>"`）。先给用户一行位置报告：`位置：第 N 环 <名>（依据：……）`。
 - **工具会返回 `guidance`**：该环该用的技能/命令，照着做即可。
 
@@ -66,7 +66,7 @@ pipeline **默认不介入日常任务**：插件处于 `idle`，不重置、不
 - **退出判据（硬门）**：`## Context` 有可解析证据 + `## 验证` 非空 + `planApproved`（或用户 override）→ `pipeline action="advance"` 进入 `execute`。
 - **痕迹位**：计划文件 `## Context（取证）`、`## 验证`。
 - **可重入**：已有计划只补缺段，不重写、不重排编号。
-- **失败处理**：未开 plan mode 时 `exit_plan_mode` 不可用（会话从未进入 plan mode）——请用户开开关后再提交；`advance` 会返回缺失项。
+- **失败处理**：未开 plan mode 时 `exit_plan_mode` 不可用（会话从未进入 plan mode）——请用户开开关后再提交；`advance` 会返回缺失项。`start` 更换 `planPath`（换计划）时 `planApproved` 重置为 false，新计划需重新审批。
 
 ### ③ execute 执行（验证先行）
 
@@ -117,9 +117,8 @@ pipeline **默认不介入日常任务**：插件处于 `idle`，不重置、不
 
 - **硬拒绝**：`tools/pre-execute` 与 `pipeline advance` 直接拒绝并返回缺失项与可操作修复指令；模型**不得**自行绕过或改写门禁判据。
 - **`advance` 只能进下一环**：越级目标（如 align → finish）被拒；跳环续跑走 `start`（显式指定 `stage`）。
-- **显式触发**：默认 `idle` 全放行；只有用户原话触发（`/pipeline` 或明确口语）才进 `align`；模型不得自行激活或自行退出。
-- **用户逃生阀**：仅当**最近一条用户消息**含显式逃生语（「跳过 pipeline 门禁」「本次例外」「skip pipeline gate」等）时，`pipeline action="override"` 才被接受（记录原话与理由）；模型自说自话不算；下一个新用户回合自动清除 override（活跃流水线状态保持）。
-- **生命周期**：活跃状态跨用户回合保持到 `done`；`done` 后下一新用户回合作废为 `idle`；用户说「退出流水线 / 停止 pipeline / 不用走流水线了」回 `idle`。
+- **显式触发与生命周期**：见上文「入口」（默认 `idle` 全放行；仅用户原话触发才进 `align`；模型不得自行激活或自行退出）。
+- **用户逃生阀**：仅当**最近一条用户消息**含显式逃生语（「跳过 pipeline 门禁」「本次例外」「skip pipeline gate」等）时，`pipeline action="override"` 才被接受（记录原话与理由）；模型自说自话不算；下一个新用户回合自动清除 override（只清 override，不重置 stage）。
 - **plan 阶段工具面**：只读工具 + 写计划目录；`bash`/`pwsh` 被拒（防止绕过路径检查）。
 - **子代理**：subagent 会话不受本流水线门禁约束（不继承状态）；由主会话对其结果负责。
 
@@ -127,18 +126,18 @@ pipeline **默认不介入日常任务**：插件处于 `idle`，不重置、不
 
 | action | 作用 |
 |---|---|
-| `start {planPath?, stage?}` | 接入/续跑（`idle` 下须有用户触发语，否则 `PIPELINE_NOT_USER_TRIGGERED`）；无 stage 时按计划痕迹 `detectStage`；否则落到指定环 |
+| `start {planPath?, stage?}` | 接入/续跑（`idle`/`done` 下须当前用户回合的触发语，否则 `PIPELINE_NOT_USER_TRIGGERED`）；无 stage 时按计划痕迹 `detectStage`（可返回 `done`）；换 `planPath` 重置 `planApproved`；否则落到指定环 |
 | `advance` | 校验当前环硬门并进入**下一环**（越级会被拒；跳环续跑用 `start`）；被拒时返回原因与修复指令 |
 | `status` | 当前状态、`detectedStage`、`next`、`guidance` |
 | `override {reason}` | 用户显式逃生（校验最近用户原话，落痕） |
-| `stop` | 用户显式退出（校验最近用户原话，回 `idle`） |
+| `stop` | 活跃态下用户显式退出（校验最近用户原话，回 `idle`）；`idle`/`done` 幂等返回 ok |
 
 ## 常见失败
 
 | 现象 | 处置 |
 |---|---|
-| `PIPELINE_NOT_USER_TRIGGERED` | 用户没有显式说 `/pipeline` 或「走流水线」；模型不得自行激活，等用户明说或直接按普通任务处理 |
-| `STOP_NOT_USER_AUTHORIZED` | 最近一条用户消息没有退出语；请用户原话说明，或继续当前流水线 |
+| `PIPELINE_NOT_USER_TRIGGERED` | `idle`/`done` 下无当前用户回合的触发语；模型不得自行激活，等用户明说 `/pipeline` 或「走流水线」，或直接按普通任务处理 |
+| `STOP_NOT_USER_AUTHORIZED` | 活跃态下最近一条用户消息没有退出语；请用户原话说明，或继续当前流水线 |
 | `PIPELINE_PLAN_ONLY`（bash / 非计划文件写入） | 当前在 align/plan：只用只读工具，写只写计划文件；完成计划并获批后 advance |
 | plan → execute 被拒（缺证据/缺验证/未批准） | 补 `## Context` 的 `file:line`/退出码/URL 与 `## 验证`；让用户开 Plan mode 后 `exit_plan_mode` |
 | plan → execute 被拒（`planApproved` 未记录） | `exit_plan_mode` 未成功或未调用；检查 T3 Plan mode 开关 |

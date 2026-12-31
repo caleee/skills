@@ -12,7 +12,7 @@ Claude Code skill 集合 — 按需取用的可独立发布技能。
 | [plan-persist](plan-persist.md) | 复杂任务先落盘再开工，进度可中断续作 | ≥3 步骤或需跨会话执行的任务 |
 | [obscura](obscura.md) | 隐身无头浏览器 — JS 渲染抓取、截图对比、CDP/MCP 自动化 | 需渲染抓取/反指纹/浏览器自动化 |
 | [agent-doctor](agent-doctor.md) | 本机多 agent 能力自检 — 一条命令核验配置是否真生效 | 装了一堆 agent 工具、担心“装了没生效” |
-| [pipeline](pipeline.md) | DSH 工作流水线 — 六环顺序与硬门禁（dsh-pipeline 插件）、任意环节续跑、取证与验证证据格式 | 想让 DSH agent 按固定六环流程干活 |
+| [pipeline](pipeline.md) | DSH 工作流水线（默认 idle，仅显式 /pipeline 触发）— 六环顺序与硬门禁（dsh-pipeline 插件）、任意环节续跑、取证与验证证据格式 | 想让 DSH agent 按固定六环流程干活 |
 | [llm-wiki](llm-wiki.md) | 知识库体系与文档站工具链 — 三层模型、目录四理念、落库分流、lint/drift/nav CLI | 文档越用越乱、想目录可导航且能保鲜 |
 | [md-bundle](md-bundle.md) | Markdown 交付包工具链 — md 目录打包为 UTF-8 zip、离线 VitePress 站点、产物校验（编码/属性/断链） | 要交付 md 包或离线文档站的人 |
 | [office-docs](office-docs.md) | 办公文档定点编辑与转换 — PPTX 精确改（文字/形状/表格/连线/图片）、md↔xlsx、DOCX 渲染与出口自检/交付目录树、三域逆推 md 与差异回填 | 改汇报 pptx、做 xlsx 交付表、出接口 docx 交付稿、手改后回填 md 源 |

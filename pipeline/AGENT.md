@@ -34,10 +34,10 @@
 
 | 场景 | 怎么起 |
 |---|---|
-| 显式（默认/唯一入口） | 用户消息含 `/pipeline` 命令（`/pipeline`、`/pipeline start`、`/pipeline <任务>`）或明确口语「走流水线 / 走 pipeline」→ 插件置 `align` 开启六环硬门；纯讨论与否定句不触发；模型不得自行激活 |
-| 续跑 | `pipeline action="start"` 带 `planPath`（自动按计划痕迹定位）或显式 `stage=<环>`；输出一行位置报告 |
-| 退出 | 用户明确说「退出流水线 / 停止 pipeline / 不用走流水线了」→ 回 `idle`；`done` 后下一用户回合自动回 `idle`；模型不得自行退出 |
-| 逃生阀 | **仅用户** 在消息里明说「跳过 pipeline 门禁」「本次例外」等 → `pipeline action="override"`；下一用户回合自动清除 |
+| 显式（默认/唯一入口） | 用户消息以 `/pipeline` 命令开头，或明确口语「走流水线 / 走 pipeline / 进入流水线 / 启动流水线」→ 插件置 `align` 开启六环硬门；疑问/否定/纯讨论不触发；模型不得自行激活（判据见 SKILL §入口） |
+| 续跑 | `pipeline action="start"` 带 `planPath`（自动按计划痕迹定位）或显式 `stage=<环>`；输出一行位置报告；换 `planPath` 重置 `planApproved` |
+| 退出 | 用户明确说「退出流水线 / 停止 pipeline / 不用走流水线了」→ 插件在用户回合自动回 `idle`（同回合文本变化同样生效）；`done` 后下一用户回合自动回 `idle`；模型不得自行退出 |
+| 逃生阀 | **仅用户** 在消息里明说「跳过 pipeline 门禁」「本次例外」等 → `pipeline action="override"`；下一用户回合自动清除（不重置 stage） |
 | 计划审批 | 用户开 T3 Plan mode → 模型调 `exit_plan_mode` 提交计划 → Approve 记 `planApproved` |
 
 ## 与 plan-persist 的分工
