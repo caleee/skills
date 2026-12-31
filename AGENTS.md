@@ -25,7 +25,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 | plan-persist | `plan-persist.md` | `plan-persist/` | 复杂任务先落盘（`.agents/plans/<业务>/NN-<slug>.md`）再开工，进度表驱动中断续作 |
 | obscura | `obscura.md` | `obscura/` | 隐身无头浏览器 — JS 渲染抓取、截图对比、CDP/MCP 自动化 |
 | agent-doctor | `agent-doctor.md` | `agent-doctor/` | 本机多 agent 能力自检 — 全局指令/扩展加载/MCP/软链/hooks/密钥 |
-| agent-pipeline | `agent-pipeline.md` | `agent-pipeline/` | 跨 agent 工作流水线编排 — 七环闸门/中途接入/多计划串行与上下文卫生/无人值守托管 |
+| pipeline | `pipeline.md` | `pipeline/` | DSH 工作流水线 — 六环顺序与硬门禁（dsh-pipeline 插件）、任意环节续跑、取证与验证证据格式 |
 | llm-wiki | `llm-wiki.md` | `llm-wiki/` | 知识库体系与文档站工具链 — 三层模型/目录四理念/落库分流/lint·drift·nav CLI |
 | md-bundle | `md-bundle.md` | `md-bundle/` | Markdown 交付包工具链 — md 目录打包为 UTF-8 zip、离线 VitePress 站点、产物校验（编码/属性/断链） |
 | office-docs | `office-docs.md` | `office-docs/` | 办公文档定点编辑与转换 — PPTX 文字/形状/表格/连线/图片精确改 · XLSX 读取与 md↔xlsx · DOCX md↔docx 渲染/出口自检/交付目录树 · 三域逆推 md 与差异回填 · 只读模板基线 |
@@ -78,7 +78,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 
 ## 工作流水线
 
-> 判据见 `agent-pipeline` skill；**本段只写取值**。未列出的字段走该 skill 的最小默认（字段定义真源：`agent-pipeline/TEMPLATE.md`）。
+> 判据见 `pipeline` skill；**本段只写取值**。未列出的字段走该 skill 的最小默认（字段定义真源：`pipeline/TEMPLATE.md`）。
 
 - **计划落点**：`.agents/plans/`，索引 `.agents/plans/index.md`（`.agents/` 已 gitignore，**计划不入仓**；`.claude/plans → ../.agents/plans` 仅作 Muse / Claude Code 兼容软链）
 - **决策台账**：无（本仓决策落 `docs/adr/`，非 append-only 台账）
@@ -86,7 +86,6 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 - **时间线**：无
 - **环境事实落点**：本文件
 - **门禁命令**：测试 `python3 -m unittest discover -s tests`；构建 无；文档 无
-- **质量轮触发**：默认必须
 - **审查基准**：该 skill 的最新 Release tag `<skill>-v<ver>`（＝上次对外发布的版本）
 - **报告落点**：`.agents/reviews/`（同样不入仓）
 - **红线**（托管模式同样不做）：

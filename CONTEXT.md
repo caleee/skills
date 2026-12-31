@@ -17,7 +17,7 @@
 | **持久化 plan（plan-persist）** | 复杂任务的执行看板：先落盘再开工（载体 `.agents/plans/`；触发条件与骨架见 `plan-persist` skill） | planning / planning-plan / 计划文档（泛称） |
 | **业务类型目录（biz dir）** | `.agents/plans/` 下的第一层分组（自由命名，如 `mt`/`fp`/`infra`）；`NN` 在组内自增（何时可省略见 skill） | 分类/子目录（泛称） |
 | **Doctor（自检）** | 对 agent 环境做**只读**健康检查的机制；**本体是零 agent 依赖的脚本**、skill 仅作入口（skill 机制失效时仍可运行）。只诊断不修复 | health check / 体检（泛称） |
-| **流水线（agent-pipeline）** | 跨 agent、跨项目的**工作编排**机制：七环顺序与闸门、接入判定、外层循环、上下文卫生、托管边界。**判据来自 skill，命令与落点来自项目声明**（`## 工作流水线` 段） | workflow / 流程 / SOP（泛称） |
+| **流水线（pipeline）** | DSH 的**工作编排**机制：六环顺序与硬门禁（对齐→计划→执行→简化→审查→收尾）、任意环节接入续跑、取证与验证证据；硬门由 `dsh-pipeline` 插件执行，**判据来自 skill，命令与落点来自项目声明**（`## 工作流水线` 段） | workflow / 流程 / SOP（泛称） |
 | **位置探针** | 判定“当前在第几环”的依据：每环一个**可机械验证的痕迹位**（计划头字段／进度表绿行／执行记录行…）；证据不足时退到能确证的最早环 | 进度检查（易与进度表混） |
 | **托管（无人值守）** | 无人复核时 agent 的接管机制：三档边界（可逆自决／不可逆阻塞／红线永不做）＋ 三层开关（触发词／标记文件／项目默认） | 全自动 / 无人模式（口语） |
 | **外层循环** | 流水线在**计划之上**的一层：多计划串行、依赖拓扑序、计划间上下文卫生（compact/new/handoff） | 批处理（易混） |
@@ -53,7 +53,7 @@
 ## 边界与引用
 
 - **正文归属**：判据只在各 skill 的 `SKILL.md`（单一真源）；本仓文档**不复述判据**，只写取值与指针。历史两次踩坑都是复述：全局路由行内联阈值（`MT-145`）、本仓 `## Plan 约束` 内联 plan-persist 的阈值与骨架（2026-09-30 已收拢为指针）。
-- **声明段**：项目 `AGENTS.md` 只写声明段——`## 架构`（architecture-guide：风格/层/依赖规则/禁止依赖，模板见 `architecture-guide/TEMPLATE.md`）、`## 工作流水线`（agent-pipeline：落点/命令/红线，模板见 `agent-pipeline/TEMPLATE.md`）与 `## 知识库`（llm-wiki：知识库取值，模板见 `llm-wiki/TEMPLATE.md`）、`## 办公文档`（office-docs：基线取值，模板见 `office-docs/TEMPLATE.md`）、`## 数据库`（mysql-cli：连接取值，模板见 `mysql-cli/TEMPLATE.md`）、`## 缓存`（redis-cli：连接取值，模板见 `redis-cli/TEMPLATE.md`）、`## 本地服务`（svc-ops：服务表，模板见 `svc-ops/TEMPLATE.md`）、`## 接口调试`（http-probe：base_url/鉴权，模板见 `http-probe/TEMPLATE.md`）；机器可读值写 `.llm-wiki.toml`／`.office-docs.toml`／`.mysql-cli.toml`／`.redis-cli.toml`／`.svc-ops.toml`／`.http-probe.toml`／`.ext-repo-guard.toml`／`.nested-repos.toml`／`.architecture-guide.toml`。
+- **声明段**：项目 `AGENTS.md` 只写声明段——`## 架构`（architecture-guide：风格/层/依赖规则/禁止依赖，模板见 `architecture-guide/TEMPLATE.md`）、`## 工作流水线`（pipeline：落点/命令/红线，模板见 `pipeline/TEMPLATE.md`）与 `## 知识库`（llm-wiki：知识库取值，模板见 `llm-wiki/TEMPLATE.md`）、`## 办公文档`（office-docs：基线取值，模板见 `office-docs/TEMPLATE.md`）、`## 数据库`（mysql-cli：连接取值，模板见 `mysql-cli/TEMPLATE.md`）、`## 缓存`（redis-cli：连接取值，模板见 `redis-cli/TEMPLATE.md`）、`## 本地服务`（svc-ops：服务表，模板见 `svc-ops/TEMPLATE.md`）、`## 接口调试`（http-probe：base_url/鉴权，模板见 `http-probe/TEMPLATE.md`）；机器可读值写 `.llm-wiki.toml`／`.office-docs.toml`／`.mysql-cli.toml`／`.redis-cli.toml`／`.svc-ops.toml`／`.http-probe.toml`／`.ext-repo-guard.toml`／`.nested-repos.toml`／`.architecture-guide.toml`。
 - **本仓取值**：见根 `AGENTS.md` 的 `## 工作流水线` 段。
 
 ## 采纳

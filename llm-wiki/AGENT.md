@@ -55,7 +55,7 @@ llm-wiki/
 
 | skill | 管什么 | 交叉点 |
 |---|---|---|
-| `agent-pipeline` | **时间轴**：何时做哪一步 | 其收尾环引用本 skill 的落库判据 |
+| `pipeline` | **时间轴**：何时做哪一步 | 其收尾环引用本 skill 的落库判据 |
 | `plan-persist` | 执行期看板（`.agents/plans/`） | 本 skill 的「计划落点」声明指向它 |
 | `domain-modeling` | 领域术语与 ADR | 术语表/ADR 归它；目录结构归本 skill |
 | `writing-for-agents` | 怎么写给 agent 看的文档 | 本 skill 的文件本身按其规范写 |

@@ -38,7 +38,7 @@ user-invocable: true
 ## §1 定位与边界
 
 - **管**：大仓/小仓的目录结构、双轨跟踪、初始化、忽略与换行符、提交/推送/合并的确认与分支、Zed 中的可见性、故障排查。
-- **不管**：提交信息格式本体（→ `commit-message`；本 skill 只加小仓的**版本附加规则**，见 §5.3）、任务编排（→ `agent-pipeline`）、计划落盘（→ `plan-persist`）、子模块语义（本 skill 刻意**不用** submodule）。
+- **不管**：提交信息格式本体（→ `commit-message`；本 skill 只加小仓的**版本附加规则**，见 §5.3）、任务编排（→ `pipeline`）、计划落盘（→ `plan-persist`）、子模块语义（本 skill 刻意**不用** submodule）。
 - **零项目路径**：正文只用 `big-repo/`、`services/<name>/`、`<user>` 等占位；具体取值走项目声明段。
 
 ---
@@ -520,7 +520,7 @@ skill 只在被加载时生效。为了让它「像写在 `AGENTS.md` 里一样�
 | skill | 关系 |
 |---|---|
 | `commit-message` | 提交信息格式本体；本 skill 的 §5.3 只加小仓版本附加规则 |
-| `agent-pipeline` | 任务编排；本 skill 可作为其声明段中的域规则 |
+| `pipeline` | 任务编排；本 skill 可作为其声明段中的域规则 |
 | `plan-persist` | 多步任务先落盘 |
 
 ## 变更记录

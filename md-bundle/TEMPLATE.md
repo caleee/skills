@@ -5,7 +5,7 @@
 
 ## 一、`AGENTS.md` 声明段
 
-> **只写本 skill 独有取值**。落库分流归项目的 `agent-pipeline` 声明段，本节不重复。
+> **只写本 skill 独有取值**。落库分流归项目的 `pipeline` 声明段，本节不重复。
 
 ```markdown
 ## 交付包（md-bundle 声明）

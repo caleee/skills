@@ -8,12 +8,6 @@
       "path": "agent-doctor/"
     },
     {
-      "name": "agent-pipeline",
-      "description": "跨 agent 工作流水线编排 — 七环顺序与闸门、随时中途接入、多计划串行与上下文卫生、无人值守托管；判据来自本 skill、命令与落点来自项目声明",
-      "version": "0.1.4",
-      "path": "agent-pipeline/"
-    },
-    {
       "name": "architecture-guide",
       "description": "全量 IT 项目架构指导与规范 — 设计/重构/评审三场景判据与流程：依赖规则与边界、分层/六边形/模块化单体/微服务、领域与用例(DDD)、代码组织、集成契约、数据持久化、Web 与框架、测试架构、质量属性、可观测性、演进治理、文档与审查清单；内置默认模板＋项目声明覆盖（.architecture-guide.toml）。用户说新项目架构/搭架子/分层/模块边界、重构/抽接口/拆模块、架构评审/依赖方向检查时使用。",
       "version": "0.1.1",
@@ -78,6 +72,12 @@
       "description": "办公文档定点编辑与转换 — PPTX 文字/形状/表格/连线/图片精确改（只改目标条目、可 diff 回填），XLSX 读取与 md↔xlsx，DOCX md↔docx 渲染与出口自检/交付目录树；三域逆推 md 与差异回填（to-md／diff／backfill-md）；零 Python 依赖（docx 用本机 pandoc，figure 用 mmdc）",
       "version": "0.4.3",
       "path": "office-docs/"
+    },
+    {
+      "name": "pipeline",
+      "description": "DSH 工作流水线 — 六环（对齐→计划→执行→简化→审查→收尾）的顺序与硬门禁、任意环节接入续跑、取证与验证证据格式；硬门由 dsh-pipeline 插件执行，判据来自本 skill、取值来自项目声明",
+      "version": "0.1.4",
+      "path": "pipeline/"
     },
     {
       "name": "plan-persist",

@@ -14,8 +14,8 @@ style = "modular-monolith"          # 单仓多包：每个 skill 是独立发�
 paths = ["agent-doctor.md", "agent-doctor/**"]
 allowed = []
 
-[modules.agent-pipeline]
-paths = ["agent-pipeline.md", "agent-pipeline/**"]
+[modules.pipeline]
+paths = ["pipeline.md", "pipeline/**"]
 allowed = []
 
 [modules.architecture-guide]
