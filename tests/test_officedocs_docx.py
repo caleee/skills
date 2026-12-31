@@ -562,7 +562,12 @@ class TestRenderAndDelivery(_Tmp):
         rc, _, err = _run(od.docx_main,
                           ["render", str(self.tmp / "nope.md"), "--out", str(self.tmp / "o.docx")], None)
         self.assertEqual(rc, 2)
-        self.assertIn("渲染失败", err)
+        # 无 pandoc 时 setUp 不生成模板，render 先报「模板不存在」；两者都必须是友好报错而非 traceback
+        if PANDOC:
+            self.assertIn("渲染失败", err)
+        else:
+            self.assertIn("模板不存在", err)
+        self.assertNotIn("Traceback", err)
 
     def test_figure_cli_argument_errors(self):
         rc, _, err = _run(od.docx_main, ["figure", "--out", str(self.tmp / "a.png")], None)
