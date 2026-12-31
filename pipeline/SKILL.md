@@ -17,21 +17,27 @@ user-invocable: true
 - **零项目路径假设**：计划落点、报告落点、门禁命令、审查基准、红线、提交纪律由项目 `AGENTS.md` 的 `## 工作流水线` 段声明（模板见 `TEMPLATE.md`）；未声明走最小默认（`.agents/plans/`、无独立报告落点、门禁命令空）。
 - **不越权**：推送/发布/破坏性操作按项目声明与红线走。
 
-## 入口：自动分诊（插件强制）
+## 入口：显式触发（插件强制）
 
-每个新用户回合，插件把会话置为 `triage`；triage 完成前只有只读工具、`ask_user_question` 与 `pipeline` 工具可用。
+pipeline **默认不介入日常任务**：插件处于 `idle`，不重置、不分诊、不拦截任何工具；普通任务按常规方式直接做完。
 
-**第一件事：调用 `pipeline` 工具 `action="classify"`**
+**仅当用户消息显式触发**时才进入六环（判据：`dsh-pipeline` 的 `lib.isTriggerUtterance`）：
 
-| 级别 | 判据 | 结果 |
+- `/pipeline` 斜杠命令（行首）：`/pipeline`、`/pipeline start`、`/pipeline <任务>`；或
+- 用户明确口语：「走流水线」「走 pipeline」「进入流水线」「启动流水线」等。
+
+纯讨论（如「把 pipeline 改成显式调用」）与否定句（「不要走流水线」）**不触发**；**模型不得自行激活**——没有用户触发语时调 `pipeline action="start"` 会被拒（`PIPELINE_NOT_USER_TRIGGERED`），此时直接按普通任务处理即可。
+
+触发后插件自动把会话置为六环起点 `align` 并开启全部硬门：
+
+| 状态 | 含义 | 工具面 |
 |---|---|---|
-| L0 | 只读查询 / 单行问答 | `done`；本回合只读放行，不建流水线；下个用户回合重新分诊 |
-| L1 | 小任务（<4 步，可跨文件） | 进入六环 `align` 起 |
-| L2（默认） | 非平凡：≥4 步或跨模块协调 | 进入六环 `align` 起 |
-| L3 | 口径未定 / 高不确定 / 影响面大 | 进入六环 `align` 起，① 对齐须逐项拍板 |
+| `idle`（默认） | 未激活 | 全放行；不自动分诊 |
+| `align` / `plan` | 活跃起始两环 | 只读工具 + 写计划目录（`bash`/`pwsh` 不放行） |
+| `execute` → `finish` | 活跃后四环 | 工具全放行，`advance` 按硬门校验 |
+| `done` | 刚收尾 | 全放行；下一用户回合自动回 `idle` |
 
-- **L1+ 一律走六环**（每环都有硬门；L1 只是评判更轻，不是跳环）。
-- **不确定时取更高级别**。
+- **生命周期**：显式触发后状态**跨用户回合保持**到 `done`；`done` 后自动回 `idle`（下一次 `/pipeline` 重新激活）。用户中途说「退出流水线 / 停止 pipeline / 不用走流水线了」→ 回 `idle`；模型不得自行退出（`pipeline action="stop"` 会被拒 `STOP_NOT_USER_AUTHORIZED`）。
 - **续跑**：`pipeline action="start"`（带 `planPath` 时按计划文件痕迹自动定位；或显式 `stage="<环>"`）。先给用户一行位置报告：`位置：第 N 环 <名>（依据：……）`。
 - **工具会返回 `guidance`**：该环该用的技能/命令，照着做即可。
 
@@ -111,8 +117,9 @@ user-invocable: true
 
 - **硬拒绝**：`tools/pre-execute` 与 `pipeline advance` 直接拒绝并返回缺失项与可操作修复指令；模型**不得**自行绕过或改写门禁判据。
 - **`advance` 只能进下一环**：越级目标（如 align → finish）被拒；跳环续跑走 `start`（显式指定 `stage`）。
-- **用户逃生阀**：仅当**最近一条用户消息**含显式逃生语（「跳过 pipeline 门禁」「本次例外」「skip pipeline gate」等）时，`pipeline action="override"` 才被接受（记录原话与理由）；模型自说自话不算；下一个新用户回合自动清除 override。
-- **triage 重置**：每个新用户回合回到 `triage`；需要继续既有流水线时先 `classify` 再 `start`（可带 `planPath`/`stage`）。
+- **显式触发**：默认 `idle` 全放行；只有用户原话触发（`/pipeline` 或明确口语）才进 `align`；模型不得自行激活或自行退出。
+- **用户逃生阀**：仅当**最近一条用户消息**含显式逃生语（「跳过 pipeline 门禁」「本次例外」「skip pipeline gate」等）时，`pipeline action="override"` 才被接受（记录原话与理由）；模型自说自话不算；下一个新用户回合自动清除 override（活跃流水线状态保持）。
+- **生命周期**：活跃状态跨用户回合保持到 `done`；`done` 后下一新用户回合作废为 `idle`；用户说「退出流水线 / 停止 pipeline / 不用走流水线了」回 `idle`。
 - **plan 阶段工具面**：只读工具 + 写计划目录；`bash`/`pwsh` 被拒（防止绕过路径检查）。
 - **子代理**：subagent 会话不受本流水线门禁约束（不继承状态）；由主会话对其结果负责。
 
@@ -120,27 +127,30 @@ user-invocable: true
 
 | action | 作用 |
 |---|---|
-| `classify {level}` | 分诊：L0 → done；L1+ → align |
-| `start {planPath?, stage?}` | 接入/续跑：无 stage 时按计划痕迹 `detectStage`；否则落到指定环 |
+| `start {planPath?, stage?}` | 接入/续跑（`idle` 下须有用户触发语，否则 `PIPELINE_NOT_USER_TRIGGERED`）；无 stage 时按计划痕迹 `detectStage`；否则落到指定环 |
 | `advance` | 校验当前环硬门并进入**下一环**（越级会被拒；跳环续跑用 `start`）；被拒时返回原因与修复指令 |
 | `status` | 当前状态、`detectedStage`、`next`、`guidance` |
 | `override {reason}` | 用户显式逃生（校验最近用户原话，落痕） |
+| `stop` | 用户显式退出（校验最近用户原话，回 `idle`） |
 
 ## 常见失败
 
 | 现象 | 处置 |
 |---|---|
-| `PIPELINE_TRIAGE_REQUIRED` | 先 `pipeline classify` |
+| `PIPELINE_NOT_USER_TRIGGERED` | 用户没有显式说 `/pipeline` 或「走流水线」；模型不得自行激活，等用户明说或直接按普通任务处理 |
+| `STOP_NOT_USER_AUTHORIZED` | 最近一条用户消息没有退出语；请用户原话说明，或继续当前流水线 |
 | `PIPELINE_PLAN_ONLY`（bash / 非计划文件写入） | 当前在 align/plan：只用只读工具，写只写计划文件；完成计划并获批后 advance |
 | plan → execute 被拒（缺证据/缺验证/未批准） | 补 `## Context` 的 `file:line`/退出码/URL 与 `## 验证`；让用户开 Plan mode 后 `exit_plan_mode` |
 | plan → execute 被拒（`planApproved` 未记录） | `exit_plan_mode` 未成功或未调用；检查 T3 Plan mode 开关 |
 | execute → simplify 被拒 | `## 执行记录` 补 `验证: <cmd> → before/after`（或「无需运行验证」+ 理由） |
 | simplify/review 被拒 | `## 简化` 写简化记录；`## 审查` 写明 `Standards` 与 `Spec` 两轴结论 |
 | `OVERRIDE_NOT_USER_AUTHORIZED` | 最近一条用户消息没有逃生语；请用户原话说明，或补证据过门禁 |
+| `advance` 在 idle/done 被拒 | 流水线未激活或已收尾：默认放行，无需 advance；需用户显式触发才进入六环 |
 
 ## 硬性禁止
 
-- 跳过 `classify` 就做状态变更
+- 模型自行激活流水线（无用户触发语时 `start` / 直接按六环做）或自行退出
+- 跳过当前环的硬门就做状态变更（绕过 `advance` 校验）
 - 模型自行调用 `override` 或改写门禁
 - 计划缺证据/缺验证就进入执行
 - 无验证证据就进入简化；无简化记录、无双轴审查就收尾

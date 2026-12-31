@@ -14,7 +14,7 @@
 1. 读 `TEMPLATE.md`，把声明段复制进项目根 `AGENTS.md` 的 `## 工作流水线（pipeline 声明）`。
 2. 填 6 个必填字段（计划落点、报告落点、门禁命令、审查基准、红线、提交纪律）；可选补充项按需。
 3. 跑自检三条：路径存在或可创建、门禁命令真跑得通、红线是「永不」。
-4. 试一次接入：让 DSH 会话执行 `pipeline action="classify"`，L1+ 走 `align`；计划已存在时 `pipeline action="start"` 带 `planPath` 看位置判定是否符合现状。
+4. 试一次接入：在 DSH 会话里发 `/pipeline`（或明说「走流水线 / 走 pipeline」）触发，插件自动置 `align`；计划已存在时 `pipeline action="start"` 带 `planPath` 看位置判定是否符合现状。
 
 ## 痕迹位（插件检测用）
 
@@ -34,8 +34,9 @@
 
 | 场景 | 怎么起 |
 |---|---|
-| 自动（默认） | 每个新用户回合插件置 `triage`；模型先 `pipeline classify`，L0 只读放行，L1+ 进六环 |
+| 显式（默认/唯一入口） | 用户消息含 `/pipeline` 命令（`/pipeline`、`/pipeline start`、`/pipeline <任务>`）或明确口语「走流水线 / 走 pipeline」→ 插件置 `align` 开启六环硬门；纯讨论与否定句不触发；模型不得自行激活 |
 | 续跑 | `pipeline action="start"` 带 `planPath`（自动按计划痕迹定位）或显式 `stage=<环>`；输出一行位置报告 |
+| 退出 | 用户明确说「退出流水线 / 停止 pipeline / 不用走流水线了」→ 回 `idle`；`done` 后下一用户回合自动回 `idle`；模型不得自行退出 |
 | 逃生阀 | **仅用户** 在消息里明说「跳过 pipeline 门禁」「本次例外」等 → `pipeline action="override"`；下一用户回合自动清除 |
 | 计划审批 | 用户开 T3 Plan mode → 模型调 `exit_plan_mode` 提交计划 → Approve 记 `planApproved` |
 

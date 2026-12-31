@@ -17,7 +17,7 @@
 | **持久化 plan（plan-persist）** | 复杂任务的执行看板：先落盘再开工（载体 `.agents/plans/`；触发条件与骨架见 `plan-persist` skill） | planning / planning-plan / 计划文档（泛称） |
 | **业务类型目录（biz dir）** | `.agents/plans/` 下的第一层分组（自由命名，如 `mt`/`fp`/`infra`）；`NN` 在组内自增（何时可省略见 skill） | 分类/子目录（泛称） |
 | **Doctor（自检）** | 对 agent 环境做**只读**健康检查的机制；**本体是零 agent 依赖的脚本**、skill 仅作入口（skill 机制失效时仍可运行）。只诊断不修复 | health check / 体检（泛称） |
-| **流水线（pipeline）** | DSH 的**工作编排**机制：六环顺序与硬门禁（对齐→计划→执行→简化→审查→收尾）、任意环节接入续跑、取证与验证证据；硬门由 `dsh-pipeline` 插件执行，**判据来自 skill，命令与落点来自项目声明**（`## 工作流水线` 段） | workflow / 流程 / SOP（泛称） |
+| **流水线（pipeline）** | DSH 的**工作编排**机制：六环顺序与硬门禁（对齐→计划→执行→简化→审查→收尾）、任意环节接入续跑、取证与验证证据；**默认 `idle` 不自动触发**，仅用户显式 `/pipeline` 或明说「走流水线 / 走 pipeline」才进入六环（见 ADR-0012）；硬门由 `dsh-pipeline` 插件执行，**判据来自 skill，命令与落点来自项目声明**（`## 工作流水线` 段） | workflow / 流程 / SOP（泛称） |
 | **续跑（接入）** | `pipeline action="start"` 按计划文件痕迹（detectStage）或显式 `stage` 定位当前环；证据不足退到能确证的最早环 | 位置探针（旧称）/ 断点续跑 |
 | **模块** | 一组强内聚的文件/职责簇（如一个 skill、一个子系统、一个文档域），是 plan 中拆分与验收的单位 | 组件/子任务（粒度不定） |
 | **步骤** | 单个可验证的原子动作（改 N 个文件、跑一次验证、发一个 commit）——plan 拆分与验收的计数单位 | task（易与 issue tracker 混） |
