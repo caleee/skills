@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """github-repo-search CLI 单元测试 —— stdlib `unittest`，mock gh，**不联网**。
 
-覆盖：查询限定符构建、合并去重/过滤/排序/截断、README 清洗与截断、
-search/inspect 的 gh 调用与输出、错误路径（gh 缺失/未登录/无结果/单仓失败）。
+覆盖：查询限定符构建（stars/pushed/language/license/topic）、合并去重/过滤/排序/截断、
+README 清洗与截断、search/inspect 的 gh 调用与输出、
+compare 并排体检、依赖清单解析（8 种根清单）与 deps、
+read 行窗口/字符截断、search-code/search-issues 合并去重与输出、
+错误路径（gh 缺失/未登录/无结果/单仓失败）。
 
 运行：`python3 -m unittest discover -s tests -v`
 """
@@ -457,6 +460,503 @@ class TestInspectCommand(unittest.TestCase):
         self.assertEqual(rc, 2)
         item = json.loads(out)[0]
         self.assertIn("非对象", item["error"])
+
+
+class TestSearchEnhancements(unittest.TestCase):
+    def test_structured_qualifiers_appended(self):
+        q = gr.build_search_query(
+            "cli",
+            today=dt.date(2026, 12, 24),
+            language="Jupyter Notebook",
+            license="mit",
+            topics=["mcp", "tool"],
+        )
+        self.assertEqual(
+            q,
+            'cli stars:>=100 pushed:>=2025-12-24 language:"Jupyter Notebook" '
+            "license:mit topic:mcp topic:tool",
+        )
+
+    def test_structured_qualifiers_skip_when_query_has_them(self):
+        q = gr.build_search_query(
+            "cli language:go license:apache-2.0 topic:cli",
+            today=dt.date(2026, 12, 24),
+            language="rust",
+            license="mit",
+            topics=["other"],
+        )
+        self.assertEqual(
+            q, "cli language:go license:apache-2.0 topic:cli stars:>=100 pushed:>=2025-12-24"
+        )
+
+    def test_filter_can_include_archived_and_forks(self):
+        rows = [
+            _row("A/ok", 500, "2026-12-20T00:00:00Z"),
+            _row("A/arch", 5000, "2026-12-20T00:00:00Z", archived=True),
+            _row("A/fork", 5000, "2026-12-20T00:00:00Z", fork=True),
+        ]
+        default = gr.filter_and_rank(rows, today=dt.date(2026, 12, 24))
+        self.assertEqual([r["fullName"] for r in default], ["A/ok"])
+        with_arch = gr.filter_and_rank(
+            rows, today=dt.date(2026, 12, 24), include_archived=True
+        )
+        self.assertEqual([r["fullName"] for r in with_arch], ["A/arch", "A/ok"])
+        with_both = gr.filter_and_rank(
+            rows,
+            today=dt.date(2026, 12, 24),
+            include_archived=True,
+            include_forks=True,
+        )
+        self.assertEqual(len(with_both), 3)
+
+    def test_search_command_passes_new_filters(self):
+        payload = json.dumps(
+            [
+                _row("A/arch", 5000, "2026-12-20T00:00:00Z", archived=True),
+                _row("A/fork", 5000, "2026-12-20T00:00:00Z", fork=True),
+                _row("A/ok", 500, "2026-12-20T00:00:00Z"),
+            ]
+        )
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return _proc(0, stdout=payload)
+
+        args = argparse.Namespace(
+            query=["cli"],
+            min_stars=100,
+            days=365,
+            limit=10,
+            sort="stars",
+            json=True,
+            gh="gh",
+            language="Go",
+            license="mit",
+            topic=["cli"],
+            include_archived=True,
+            include_forks=True,
+        )
+        with mock.patch.object(gr.subprocess, "run", side_effect=fake_run):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = gr.cmd_search(args)
+        self.assertEqual(rc, 0)
+        joined = " ".join(calls[0])
+        self.assertIn("language:Go", joined)
+        self.assertIn("license:mit", joined)
+        self.assertIn("topic:cli", joined)
+        names = [r["fullName"] for r in json.loads(out.getvalue())]
+        self.assertEqual(names, ["A/arch", "A/fork", "A/ok"])
+
+
+class TestCompareCommand(unittest.TestCase):
+    @staticmethod
+    def _meta(name, stars=100):
+        return {
+            "html_url": f"https://github.com/{name}",
+            "description": f"repo {name}",
+            "stargazers_count": stars,
+            "forks_count": 7,
+            "language": "Go",
+            "license": {"spdx_id": "MIT"},
+            "archived": False,
+            "pushed_at": "2026-12-01T00:00:00Z",
+            "created_at": "2020-01-01T00:00:00Z",
+            "topics": ["cli"],
+            "open_issues_count": 3,
+            "homepage": "",
+            "size": 2048,
+            "default_branch": "main",
+        }
+
+    def _fake(self, argv, gh="gh"):
+        endpoint = argv[1] if len(argv) > 1 else ""
+        if endpoint == "repos/o/r":
+            return json.dumps(self._meta("o/r", 123))
+        if endpoint == "repos/o/r/releases/latest":
+            return json.dumps({"tag_name": "v1.0.0", "published_at": "2026-01-02T00:00:00Z"})
+        if endpoint == "repos/o/s":
+            return json.dumps(self._meta("o/s", 456))
+        raise gr.GhError("HTTP 404: Not Found")
+
+    def test_compare_json_and_table(self):
+        with mock.patch.object(gr, "run_gh", side_effect=self._fake):
+            rc, out, _ = _run(["compare", "o/r", "o/s", "--json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        self.assertEqual([d["stars"] for d in data], [123, 456])
+        self.assertEqual(data[0]["sizeKB"], 2048)
+        self.assertEqual(data[0]["defaultBranch"], "main")
+        self.assertEqual(data[0]["latestRelease"]["tag"], "v1.0.0")
+        self.assertIsNone(data[1]["latestRelease"])
+        with mock.patch.object(gr, "run_gh", side_effect=self._fake):
+            rc, out, _ = _run(["compare", "o/r", "o/s"])
+        self.assertEqual(rc, 0)
+        self.assertIn("| Stars | Forks |", out)
+        self.assertIn("o/r", out)
+        self.assertIn("v1.0.0", out)
+        self.assertIn("2048", out)
+
+    def test_compare_partial_and_all_failure(self):
+        def fake(argv, gh="gh"):
+            if argv[1] == "repos/o/r":
+                return json.dumps(self._meta("o/r", 123))
+            raise gr.GhError("HTTP 404: Not Found")
+
+        with mock.patch.object(gr, "run_gh", side_effect=fake):
+            rc, out, _ = _run(["compare", "bad/one", "o/r"])
+        self.assertEqual(rc, 0)
+        self.assertIn("获取失败", out)
+        self.assertIn("o/r", out)
+        with mock.patch.object(gr, "run_gh", side_effect=gr.GhError("HTTP 404")):
+            rc, out, _ = _run(["compare", "o/r", "o/s", "--json"])
+        self.assertEqual(rc, 2)
+        self.assertTrue(all("error" in d for d in json.loads(out)))
+
+    def test_compare_requires_two_repos_and_env_error(self):
+        rc, _, err = _run(["compare", "o/r"])
+        self.assertEqual(rc, 1)
+        self.assertIn("至少给两个", err)
+        with mock.patch.object(gr, "run_gh", side_effect=gr.GhEnvError("gh 未登录")):
+            rc, _, err = _run(["compare", "o/r", "o/s"])
+        self.assertEqual(rc, 1)
+        self.assertIn("未登录", err)
+
+
+class TestManifestParsing(unittest.TestCase):
+    def test_package_json(self):
+        text = json.dumps(
+            {
+                "dependencies": {"react": "^18", "zod": "3"},
+                "devDependencies": {"vitest": "1"},
+                "optionalDependencies": {"fsevents": "2"},
+            }
+        )
+        self.assertEqual(
+            gr.parse_manifest("package.json", text),
+            ["react", "zod", "vitest", "fsevents"],
+        )
+
+    def test_requirements_and_gemfile(self):
+        req = "# c\nflask>=2\nrequests[socks]==2.31 ; python_version>'3'\n-r other.txt\npkg @ https://x\n"
+        self.assertEqual(gr.parse_manifest("requirements.txt", req), ["flask", "requests", "pkg"])
+        gem = "source 'https://rubygems.org'\ngem 'rails', '~> 7'\ngem \"pg\"\n"
+        self.assertEqual(gr.parse_manifest("Gemfile", gem), ["rails", "pg"])
+
+    def test_pyproject(self):
+        text = """
+[project]
+name = "demo"
+dependencies = ["requests>=2", "click"]
+[project.optional-dependencies]
+dev = ["pytest"]
+[tool.poetry.dependencies]
+python = "^3.11"
+httpx = "^0.27"
+[tool.poetry.group.dev.dependencies]
+ruff = "^0.5"
+"""
+        self.assertEqual(
+            gr.parse_manifest("pyproject.toml", text),
+            ["requests", "click", "pytest", "httpx", "ruff"],
+        )
+
+    def test_cargo_go_composer_pubspec(self):
+        cargo = '[package]\nname="x"\n[dependencies]\nserde = "1"\n[dev-dependencies]\ntokio = "1"\n[target.\'cfg(unix)\'.dependencies]\nlibc="0.2"\n'
+        self.assertEqual(
+            gr.parse_manifest("Cargo.toml", cargo), ["serde", "tokio", "libc"]
+        )
+        gomod = "module x\nrequire (\n  github.com/a/b v1.0.0\n  github.com/c/d v2.0.0 // indirect\n)\nrequire github.com/e/f v0.1.0\n"
+        self.assertEqual(
+            gr.parse_manifest("go.mod", gomod),
+            ["github.com/a/b", "github.com/c/d", "github.com/e/f"],
+        )
+        composer = json.dumps(
+            {"require": {"php": "^8", "ext-json": "*", "monolog/monolog": "^3"}, "require-dev": {"phpunit/phpunit": "^11"}}
+        )
+        self.assertEqual(
+            gr.parse_manifest("composer.json", composer),
+            ["monolog/monolog", "phpunit/phpunit"],
+        )
+        pubspec = "name: app\ndependencies:\n  flutter:\n    sdk: flutter\n  http: ^1.0.0\ndev_dependencies:\n  test: ^1.0.0\n"
+        self.assertEqual(
+            gr.parse_manifest("pubspec.yaml", pubspec), ["flutter", "http", "test"]
+        )
+
+    def test_bad_content_returns_empty(self):
+        self.assertEqual(gr.parse_manifest("package.json", "{bad"), [])
+        self.assertEqual(gr.parse_manifest("pyproject.toml", "[broken"), [])
+        self.assertEqual(gr.parse_manifest("unknown.file", "x"), [])
+
+
+class TestDepsCommand(unittest.TestCase):
+    def _fake(self, argv, gh="gh"):
+        endpoint = argv[1]
+        if endpoint == "repos/o/r/contents":
+            return json.dumps(
+                [
+                    {"name": "package.json", "type": "file"},
+                    {"name": "requirements.txt", "type": "file"},
+                    {"name": "src", "type": "dir"},
+                ]
+            )
+        if endpoint == "repos/o/r/contents/package.json":
+            return json.dumps({"dependencies": {"react": "^18"}})
+        if endpoint == "repos/o/r/contents/requirements.txt":
+            return "flask>=2\n"
+        raise gr.GhError("HTTP 404: Not Found")
+
+    def test_deps_json_table_and_hint(self):
+        with mock.patch.object(gr, "run_gh", side_effect=self._fake):
+            rc, out, _ = _run(["deps", "o/r", "--json"])
+        self.assertEqual(rc, 0)
+        item = json.loads(out)[0]
+        self.assertEqual(item["manifests"]["package.json"]["dependencies"], ["react"])
+        self.assertEqual(item["manifests"]["requirements.txt"]["install"], "pip install -r requirements.txt")
+        self.assertEqual(item["errors"], [])
+        with mock.patch.object(gr, "run_gh", side_effect=self._fake):
+            rc, out, _ = _run(["deps", "o/r"])
+        self.assertEqual(rc, 0)
+        self.assertIn("package.json：1 个依赖", out)
+        self.assertIn("pip install", out)
+
+    def test_deps_no_manifest_and_partial_failure(self):
+        def fake(argv, gh="gh"):
+            if argv[1] == "repos/o/r/contents":
+                return json.dumps([{"name": "README.md", "type": "file"}])
+            raise gr.GhError("HTTP 404: Not Found")
+
+        with mock.patch.object(gr, "run_gh", side_effect=fake):
+            rc, out, _ = _run(["deps", "o/r"])
+        self.assertEqual(rc, 2)
+        self.assertIn("未发现支持的根清单", out)
+        with mock.patch.object(gr, "run_gh", side_effect=gr.GhEnvError("未登录")):
+            rc, _, err = _run(["deps", "o/r"])
+        self.assertEqual(rc, 1)
+        self.assertIn("未登录", err)
+
+
+class TestReadCommand(unittest.TestCase):
+    CONTENT = "line1\nline2\nline3\nline4\n"
+
+    def test_read_window_ref_encoding_and_json(self):
+        calls = []
+
+        def fake(argv, gh="gh"):
+            calls.append(argv)
+            return self.CONTENT
+
+        with mock.patch.object(gr, "run_gh", side_effect=fake):
+            rc, out, _ = _run(
+                [
+                    "read",
+                    "o/r",
+                    "docs/My File.md",
+                    "--ref",
+                    "feature/x",
+                    "--start-line",
+                    "2",
+                    "--max-lines",
+                    "2",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        self.assertEqual(data["content"], "line2\nline3")
+        self.assertEqual(data["totalLines"], 4)
+        self.assertEqual(data["startLine"], 2)
+        self.assertEqual(data["lineCount"], 2)
+        self.assertTrue(data["truncated"])
+        self.assertEqual(data["truncatedBy"], "lines")
+        self.assertEqual(
+            calls[0][1],
+            "repos/o/r/contents/docs/My%20File.md?ref=feature%2Fx",
+        )
+        self.assertIn("application/vnd.github.raw", " ".join(calls[0]))
+
+    def test_read_chars_truncation_and_human_output(self):
+        with mock.patch.object(gr, "run_gh", return_value="abcdef\nghijkl\n"):
+            rc, out, _ = _run(["read", "o/r", "a.txt", "--max-chars", "4"])
+        self.assertEqual(rc, 0)
+        self.assertIn("abcd", out)
+        self.assertIn("已截断", out)
+        self.assertNotIn("ghijkl", out)
+
+    def test_read_invalid_path_and_api_error(self):
+        rc, out, _ = _run(["read", "o/r", "../secret", "--json"])
+        self.assertEqual(rc, 2)
+        self.assertIn("相对路径", json.loads(out)["error"])
+        with mock.patch.object(gr, "run_gh", side_effect=gr.GhError("HTTP 404: Not Found")):
+            rc, out, _ = _run(["read", "o/r", "missing.md"])
+        self.assertEqual(rc, 2)
+        self.assertIn("获取失败", out)
+        with mock.patch.object(gr, "run_gh", side_effect=gr.GhEnvError("未登录")):
+            rc, _, err = _run(["read", "o/r", "a.txt"])
+        self.assertEqual(rc, 1)
+        self.assertIn("未登录", err)
+
+    def test_read_start_line_beyond_end(self):
+        with mock.patch.object(gr, "run_gh", return_value="a\nb\n"):
+            rc, out, _ = _run(["read", "o/r", "a.txt", "--start-line", "9", "--json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        self.assertEqual(data["content"], "")
+        self.assertEqual(data["lineCount"], 0)
+        self.assertFalse(data["truncated"])
+
+
+class TestCodeAndIssueSearch(unittest.TestCase):
+    CODE_ROWS = [
+        {
+            "path": "src/a.py",
+            "repository": {"nameWithOwner": "o/r"},
+            "sha": "1",
+            "textMatches": [{"fragment": "def foo(): pass"}],
+            "url": "https://github.com/o/r/blob/1/src/a.py",
+        },
+        {
+            "path": "src/a.py",
+            "repository": {"nameWithOwner": "o/r"},
+            "sha": "1",
+            "textMatches": [],
+            "url": "https://github.com/o/r/blob/1/src/a.py",
+        },
+    ]
+    ISSUE_ROWS = [
+        {
+            "number": 3,
+            "title": "Bug",
+            "state": "open",
+            "isPullRequest": False,
+            "repository": {"nameWithOwner": "o/r"},
+            "url": "https://github.com/o/r/issues/3",
+            "updatedAt": "2026-12-01T00:00:00Z",
+            "commentsCount": 1,
+        },
+        {
+            "number": 4,
+            "title": "Fix bug",
+            "state": "open",
+            "isPullRequest": True,
+            "repository": {"nameWithOwner": "o/r"},
+            "url": "https://github.com/o/r/pull/4",
+            "updatedAt": "2026-12-02T00:00:00Z",
+            "commentsCount": 0,
+        },
+    ]
+
+    def test_search_code_flags_dedupe_and_output(self):
+        calls = []
+
+        def fake(argv, gh="gh"):
+            calls.append(argv)
+            return json.dumps(self.CODE_ROWS)
+
+        with mock.patch.object(gr, "run_gh", side_effect=fake):
+            rc, out, _ = _run(["search-code", "-q", "def foo", "--language", "python", "--limit", "5"])
+        self.assertEqual(rc, 0)
+        self.assertIn("src/a.py", out)
+        self.assertEqual(out.count("| src/a.py |"), 1)
+        self.assertIn("search code", " ".join(calls[0]))
+        self.assertIn("--language python", " ".join(calls[0]))
+        with mock.patch.object(gr, "run_gh", return_value=json.dumps(self.CODE_ROWS)):
+            rc, out, _ = _run(["search-code", "-q", "def foo", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(json.loads(out)), 1)
+
+    def test_search_issues_state_and_pr_label(self):
+        calls = []
+
+        def fake(argv, gh="gh"):
+            calls.append(argv)
+            return json.dumps(self.ISSUE_ROWS)
+
+        with mock.patch.object(gr, "run_gh", side_effect=fake):
+            rc, out, _ = _run(["search-issues", "-q", "bug", "--state", "open"])
+        self.assertEqual(rc, 0)
+        self.assertIn("PR", out)
+        self.assertIn("Issue", out)
+        self.assertIn("--state open", " ".join(calls[0]))
+        self.assertIn("Bug", out)
+        self.assertIn("Fix bug", out)
+
+    def test_query_with_spaces_is_split_into_terms(self):
+        calls = []
+
+        def fake(argv, gh="gh"):
+            calls.append(argv)
+            return "[]"
+
+        with mock.patch.object(gr, "run_gh", side_effect=fake):
+            _run(["search-issues", "-q", "repo:cli/cli bug"])
+            _run(["search-code", "-q", 'repo:cli/cli "func main"'])
+        self.assertEqual(calls[0][-3:], ["--", "repo:cli/cli", "bug"])
+        self.assertEqual(calls[1][-3:], ["--", "repo:cli/cli", "func main"])
+
+    def test_code_and_issue_empty_and_failure_exit_codes(self):
+        with mock.patch.object(gr, "run_gh", return_value="[]"):
+            rc, out, _ = _run(["search-code", "-q", "x"])
+        self.assertEqual(rc, 2)
+        self.assertIn("无匹配的代码", out)
+        with mock.patch.object(gr, "run_gh", side_effect=gr.GhError("HTTP 403")):
+            rc, _, err = _run(["search-code", "-q", "x"])
+        self.assertEqual(rc, 1)
+        self.assertIn("⚠", err)
+        with mock.patch.object(gr, "run_gh", return_value="[]"):
+            rc, out, _ = _run(["search-issues", "-q", "x"])
+        self.assertEqual(rc, 2)
+        self.assertIn("无匹配的 issue", out)
+        with mock.patch.object(gr, "run_gh", side_effect=gr.GhError("HTTP 403")):
+            rc, _, err = _run(["search-issues", "-q", "x"])
+        self.assertEqual(rc, 1)
+        self.assertIn("⚠", err)
+
+    def test_partial_query_failure_continues(self):
+        calls = []
+
+        def fake(argv, gh="gh"):
+            calls.append(argv)
+            if len(calls) == 1:
+                raise gr.GhError("HTTP 403")
+            return json.dumps(self.ISSUE_ROWS)
+
+        with mock.patch.object(gr, "run_gh", side_effect=fake):
+            rc, out, err = _run(["search-issues", "-q", "bad", "-q", "good"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Bug", out)
+        self.assertIn("⚠", err)
+
+
+class TestParserSurface(unittest.TestCase):
+    def test_new_flags_parse(self):
+        args = gr.build_parser().parse_args(
+            [
+                "search",
+                "-q",
+                "cli",
+                "--language",
+                "Rust",
+                "--license",
+                "mit",
+                "--topic",
+                "mcp",
+                "--include-archived",
+                "--include-forks",
+            ]
+        )
+        self.assertEqual(args.language, "Rust")
+        self.assertEqual(args.license, "mit")
+        self.assertEqual(args.topic, ["mcp"])
+        self.assertTrue(args.include_archived)
+        self.assertTrue(args.include_forks)
+
+    def test_help_lists_new_commands(self):
+        parser = gr.build_parser()
+        text = parser.format_help()
+        for command in ("compare", "deps", "read", "search-code", "search-issues"):
+            self.assertIn(command, text)
 
 
 if __name__ == "__main__":
