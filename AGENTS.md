@@ -13,7 +13,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 - **风格**：modular-monolith（单仓多包，**每个 skill 是一个独立发布单元**）
 - **依赖规则**：skill 间**禁止代码依赖**（各自可独立发布、自包含）；根支撑（`scripts/`、`tests/`、`install.sh`、`.github/`、`docs/`）可读取 skill；skill 发布包（`<name>.md` + `<name>/`）不得反向依赖仓根（`git archive` 打包边界保证）
 - **目录约定**：可执行入口放 `cli/<name>`（无扩展名 Python 单文件，10 个）或 `scripts/*.py|*.sh`（例外：`agent-doctor/scripts/doctor.sh`、`architecture-guide/scripts/arch_check.py`）
-- **已知取舍**（详见 `docs/adr/0009`）：大单文件 CLI（office-docs ≈5k 行、llm-wiki ≈1.3k 行）暂不拆分；测试以 CLI 公开面 + `SourceFileLoader` 直载并存；跨 skill 文档互引仅作路由/边界说明，不构成代码依赖；架构证据摘要入 `docs/architecture-guide/`，详版 pilot/评审报告留 `.agents/`（不入仓）
+- **已知取舍**（详见 `docs/adr/0009`）：大单文件 CLI（office-docs ≈5k 行、llm-wiki 626 行）暂不拆分；测试以 CLI 公开面 + `SourceFileLoader` 直载并存；跨 skill 文档互引仅作路由/边界说明，不构成代码依赖；架构证据摘要入 `docs/architecture-guide/`，详版 pilot/评审报告留 `.agents/`（不入仓）
 - **机器可读配置**：`.architecture-guide.toml`（`[modules]` 每 skill 一项、`allowed = []`；`[checks]` 三类 AST 检查关掉，由 `tests/` 清单/结构/索引同步测试代守）
 - **决策记录**：`docs/adr/`
 
@@ -26,7 +26,7 @@ Claude Code skill 集合仓库（人类入口见 [`README.md`](README.md)）。�
 | obscura | `obscura.md` | `obscura/` | 隐身无头浏览器 — JS 渲染抓取、截图对比、CDP/MCP 自动化 |
 | agent-doctor | `agent-doctor.md` | `agent-doctor/` | 本机多 agent 能力自检 — 全局指令/扩展加载/MCP/软链/hooks/密钥 |
 | pipeline | `pipeline.md` | `pipeline/` | DSH 工作流水线（默认 idle，仅显式 /pipeline 触发）— 六环顺序与硬门禁（dsh-pipeline 插件）、任意环节续跑、取证与验证证据格式 |
-| llm-wiki | `llm-wiki.md` | `llm-wiki/` | 知识库体系与文档站工具链 — 三层模型/目录四理念/落库分流/lint·drift·nav CLI |
+| llm-wiki | `llm-wiki.md` | `llm-wiki/` | 知识库体系与知识治理 — 三层模型/目录四理念/落库分流/lint·drift·export·pdf·move·clean CLI（站点工具链归 brain site） |
 | md-bundle | `md-bundle.md` | `md-bundle/` | Markdown 交付包工具链 — md 目录打包为 UTF-8 zip、离线 VitePress 站点、产物校验（编码/属性/断链） |
 | office-docs | `office-docs.md` | `office-docs/` | 办公文档定点编辑与转换 — PPTX 文字/形状/表格/连线/图片精确改 · XLSX 读取与 md↔xlsx · DOCX md↔docx 渲染/出口自检/交付目录树 · 三域逆推 md 与差异回填 · 只读模板基线 |
 | mysql-cli | `mysql-cli.md` | `mysql-cli/` | MySQL 访问与管理 — 连库/查询/脚本/表清单/采样/备份/批量导入（INSERT→DDL）/Flyway checksum 自检 |

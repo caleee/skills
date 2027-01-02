@@ -1,10 +1,10 @@
 ---
 name: llm-wiki
-description: 知识库体系与文档站工具链 — 三层模型（源/编译/出口）· 目录预算四理念 · 落库分流 · 导航可达性与标记密度体检 · 漂移检测 · 站点 CLI
+description: 知识库体系与知识治理工具链 — 三层模型（源/编译/出口）· 目录预算四理念 · 落库分流 · 目录预算与断链体检 · 标记密度 · 漂移检测 · 出口清洗；站点构建/导航由 brain site（VitePress）负责
 user-invocable: true
 ---
 
-# llm-wiki — 知识库体系与文档站工具链
+# llm-wiki — 知识库体系与知识治理工具链
 
 把散乱的项目文档变成**可导航、可检索、可保鲜、可交付**的知识库。
 
@@ -13,6 +13,7 @@ user-invocable: true
 ## 定位与边界
 
 - **管知识资产的「空间轴」**：东西放哪个格子、怎么保鲜、怎么对账、怎么交付。
+- **站点构建/导航已拆分**：VitePress 站点的 `check-deps`／`build`／`deploy`／`serve`／`nav build` 归 **brain CLI `site` 域**（VitePress-only，MkDocs 已退役）；本 skill 只管知识判据与知识治理。
 - **不管「时间轴」**：何时做哪一步归 `pipeline`；执行期看板归 `plan-persist`。
 - **理论源头**：Andrej Karpathy 的 **LLM Wiki pattern**——与其在每次查询时从原始文档现场检索（RAG），不如让 LLM **增量维护一个持久 wiki**：「编译一次、持续保鲜」，交叉引用已建好、矛盾已标记。
 - **零项目路径假设**：本 skill 不出现任何具体项目的路径／命令。项目通过 `AGENTS.md` 的 `## 知识库` 声明段提供取值。
@@ -45,11 +46,11 @@ user-invocable: true
 | **P1** | **目录预算**：任一目录的**直接子项 ≤ 24**（一屏可浏览） | 超限即报，必须分组 |
 | **P2** | **增长轴被有界轴包夹**：路径 = 稳定轴 → 有界轴 → 增长轴 | 任何**取值无上限**的路径段，其左侧必须有有界分组 |
 | **P3** | **分组轴真实且语义化**：禁止臆造分组（如 `1-50/`） | 分组名须来自项目事实（阶段／主题），可被一句话解释 |
-| **P4** | **结构即导航**：目录层级 = 站点导航层级 | 导航由目录自描述文件生成，**不维护手工 nav 清单** |
+| **P4** | **结构即导航**：目录层级 = 站点导航层级 | 导航由目录自动生成（`brain site nav build`），**不维护手工 nav 清单** |
 
 - **反面教材**（P2）：`plans/<域>/MT-147.md`——增长轴（编号）在最右且无界，稳定轴（域）在浅层却承担全部增长，目录必然膨胀。
 - **正面**（P2）：`plans/<域>/300-engineering/MT-147.md`。
-- **P4 是使能技术**：没有它，P1–P3 的落地成本高到没人愿意重组目录。手段见 §6 的 `nav build`。
+- **P4 是使能技术**：没有它，P1–P3 的落地成本高到没人愿意重组目录。生成手段归 brain CLI `site nav build`（不再属于本 CLI）。
 
 ## §3 落库分流（五类真源，禁重复记）
 
@@ -71,7 +72,7 @@ user-invocable: true
 |---|---|---|
 | **ingest** | 新素材入源层 → 提炼进编译层 → 更新索引 ＋ 追加时间线一行 | 每次有新素材 |
 | **query** | 对编译层提问 → 综合回答；**回答中可复用的部分回填成新页面** | 随时 |
-| **lint** | 体检：断链／孤儿页／目录超预算／导航可达性／待确认·过期标记密度 | 收尾、定期 |
+| **lint** | 体检：断链／目录超预算／孤儿页（可选，默认关）／待确认·过期标记密度（导航可达性归 `brain site` 构建与站点检查） | 收尾、定期 |
 
 **query 回填**是这套体系与「对话即弃」的根本差别：想明白了的东西要**落成页面**，否则等于没想。
 
@@ -84,16 +85,12 @@ user-invocable: true
 
 ## §6 CLI（`cli/llmwiki`）
 
-本体 **stdlib-only**；构建类子命令**调用**外部工具（`mkdocs` / `mmdc`），不内嵌。`mmdc` 只服务 `pdf` 一个命令，属**可选项**。
+本体 **stdlib-only**；只有 `pdf` 会调用外部工具 `mmdc`（**可选项**，按需安装）。
+站点命令（`check-deps`／`build`／`deploy`／`serve`／`nav build`）**已不在本 CLI**：由 brain CLI `site` 域提供（VitePress-only，MkDocs 已退役；`tz docs` 等转发壳会自动分流）。
 
 | 命令 | 作用 | 依赖 |
 |---|---|---|
-| `llmwiki check-deps` | 校验 mkdocs 及插件（含主版本硬上限；`nav_mode=auto` 时含 awesome-pages） | — |
-| `llmwiki build` | 构建站点（strict 模式＝警告即失败） | mkdocs |
-| `llmwiki deploy` | 构建（strict）并部署到目录（默认 `<项目根>/dist`） | mkdocs |
-| `llmwiki serve` | 本地预览（默认增量构建） | mkdocs |
-| `llmwiki nav build` | **由目录生成导航**（mkdocs：`.pages`，只增改 `title`、清掉空 `nav`；vitepress：`sidebar.auto.mts` 全量重写），落实 P4 | — |
-| `llmwiki lint` | P1 目录预算／断链／导航可达性（`nav_mode=auto` 时以可达性检查替代孤儿检查）；语义层（待确认·过期标记密度）默认关 | — |
+| `llmwiki lint` | P1 目录预算／断链／孤儿页（需显式开启，默认关）／语义层（待确认·过期标记密度，默认关）；导航可达性不归本 CLI | — |
 | `llmwiki drift` | 上游仓（如被调研代码）演进 vs 我方分析篇的**时差** | git |
 | `llmwiki export` | 生成 AI 可消费出口 | — |
 | `llmwiki pdf` | mermaid 转 PNG 中转（供 md→pdf） | mmdc（**可选**，按需装） |
@@ -101,8 +98,8 @@ user-invocable: true
 | `llmwiki clean <dir>` | **出口层清洗**：按规则集检测/替换（默认只读不写，旗标见命令帮助） | — |
 
 > **旗标以 `llmwiki <cmd> --help` 为准**——本表只给命令面与作用，**不复述旗标**
-> （逐条罗列必与实现漂移）。`nav build` / `deploy` 会写盘甚至删目录，用前先看
-> `--help` 里有无预演或确认旗标。
+> （逐条罗列必与实现漂移）。会写盘/删除的命令（`clean`／`move`）用前先看
+> `--help` 里的预演/确认旗标。
 
 > **`llmwiki pdf` 属可选项**：只有「出带图 PDF」时才需要 `mmdc`，其余命令都不依赖它。
 > 真要跑而没有 Chromium，**不必再装一份浏览器**——复用本机 Playwright 的 headless shell 即可：
@@ -126,9 +123,7 @@ user-invocable: true
   （后者会得到「项目管理系统 系统」）。
 - 任一行命中即退出 1（门禁语义）；`--apply` 只落 `replace`，`report` 永远留给人工。
 
-**配置**：项目根 `.llm-wiki.toml`（端口、目录映射、lint 开关、drift watch、pdf 主题映射）。无配置时用最小默认。
-
-**站点后端**（`site.backend`，默认 `mkdocs`）：`build`／`serve`／`deploy`／`check-deps` 按后端分流到对应官方 CLI——mkdocs 侧走 `mkdocs`，vitepress 侧走 `vitepress`（dev／build／preview），只认项目本地安装（`node_modules/.bin`），缺失即报错给安装命令（包管理默认 `pnpm`）。判据类命令栈无关（`lint`／`drift`／`export`／`pdf` 复用；`nav` 的输出端按后端切换，见 `nav build --help`）。vitepress 落位两条硬约束见 `TEMPLATE.md` §四（`.gitignore` 先加白再排产物）与 `[site]` 注释（仓根安装／`config.mts` 脚手架／`site_dir` 分流）。
+**配置**：项目根 `.llm-wiki.toml`（知识库根、lint 开关、drift watch、pdf 主题映射、出口清洗规则）。无配置时用最小默认；`[lint]` 只保留 `max_children`／`broken_links`／`semantic`／`orphans`／`ignore`（`orphans` 默认 `false`）；`nav_coverage` 及 `site.nav_mode`／`site.backend` 不再是知识 CLI 的配置面（旧键静默忽略；站点由 `brain site` 管，仅认 VitePress）。
 
 ## §7 项目声明段（`AGENTS.md`）
 
@@ -143,10 +138,9 @@ user-invocable: true
 - 知识库根：`docs/`
 - 源层：`docs/raw/`
 - 出口层：`docs/dist/`
-- 站点配置：`mkdocs.yml`；机器可读配置：`.llm-wiki.toml`
-- 站点后端：`vitepress`（默认 `mkdocs`）
+- 机器可读配置：`.llm-wiki.toml`（知识治理；站点配置见 `docs/.vitepress/config.mts` 与 brain `site`）
 - 目录预算：24（P1；`0` = 关闭）
-- 上锁文件：`mkdocs.yml`
+- 上锁文件：`决策台账`／`计划索引`／`时间线`／`.llm-wiki.toml`（按项目实际）
 - 门禁：`tz docs --strict build`；体检：`tz docs lint`
 ```
 
@@ -155,5 +149,5 @@ user-invocable: true
 1. 三层齐备（源／编译／出口）且**跨层不直连**
 2. 每个目录直接子项 ≤ 24（`llmwiki lint` 全绿）
 3. 五类落库**各有单一落点**，无重复记录
-4. 导航由目录生成（无手工 nav 清单）
+4. 导航由 `brain site nav build` 按目录生成（无手工 nav 清单；知识 CLI 不再负责生成）
 5. 时间线**一行式**，细节在计划／设计稿

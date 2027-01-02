@@ -15,10 +15,10 @@
 - 知识库根：`docs/`
 - 源层：`docs/raw/`（不可变素材）
 - 出口层：`docs/dist/`（唯一对外面）
-- 站点配置：`mkdocs.yml`；机器可读配置：`.llm-wiki.toml`
-- 站点后端：`vitepress`（默认 `mkdocs`；`build`/`serve`/`deploy` 走对应官方 CLI）
+- 机器可读配置：`.llm-wiki.toml`（知识治理）
+- 站点：VitePress（站点构建/导航/预览归 brain CLI `site` 域；站点配置 `docs/.vitepress/config.mts`）
 - 目录预算：24（P1；`0` = 关闭校验）
-- 上锁文件：`mkdocs.yml`（其余上锁文件见「工作流水线」）
+- 上锁文件：`.llm-wiki.toml`（其余上锁文件见「工作流水线」）
 - 门禁：`tz docs --strict build`；体检：`tz docs lint`
 ```
 
@@ -28,27 +28,16 @@
 
 ```toml
 [site]
-root = "docs"              # 知识库根（MkDocs 的 docs_dir）
-site_dir = "site"          # 构建产物（mkdocs 语义）。vitepress 下默认即 `<docs>/.vitepress/dist`
-                           # （官方 outDir），留默认即可；显式改则须与 `config.mts` 的 outDir 一致
-config = "mkdocs.yml"      # 站点配置（mkdocs 用；vitepress 用 `docs/.vitepress/config.mts`）
-backend = "mkdocs"           # 站点后端：mkdocs（默认）| vitepress
-                           # vitepress 侧只认项目本地安装（仓根 `node_modules/.bin/vitepress`，
-                           # 另起 `docs/package.json` 装完也找不到），包管理默认 pnpm
-                           # vitepress 侧首次 `nav build` 会脚手架最小 `config.mts`（已存在永不动）
-port = 8000                # 本地预览端口
-nav_mode = "auto"          # auto=由目录生成 .pages(P4) | manual=用 mkdocs.yml 的 nav
-                           # （vitepress 下 auto=生成 `sidebar.auto.mts`，分组同名去重已内建）
+root = "docs"              # 知识库根（知识 CLI 唯一的 site.* 配置；VitePress srcDir 取同一目录）
+# 站点命令（check-deps/build/deploy/serve/nav build）归 brain CLI `site` 域（VitePress-only）：
+#   站点配置 `docs/.vitepress/config.mts`、产物 `<docs>/.vitepress/dist` 由 brain site 管理；
+#   包安装/构建参数/outDir 等以 brain site（VitePress 官方 CLI）为准，不在本文件声明。
 
 [lint]
 max_children = 24          # P1 目录预算；0 = 关闭
 broken_links = true
-orphans = true             # 孤儿页：manual 模式下「无人链接且不在 nav」的页面
-nav_coverage = true        # 导航可达性：`.pages` 空 nav 隐藏的页面（仅 nav_mode=auto）
+orphans = false            # 孤儿页（无页面内链引用）检查，默认关；开启后只按页面链接图判，不看站点 nav
 semantic = false           # 待确认/过期标记密度（默认关：较慢）
-# orphans 与 nav_coverage **按 nav_mode 二选一**（两种模式下总有一条在守导航可达性）：
-#   auto   → 目录即导航，「孤儿」判据不适用 ⇒ 由 nav_coverage 替代
-#   manual → mkdocs.yml 的 nav 才是真源 ⇒ 由 orphans 守
 ignore = [".tmp", "archive", "node_modules", ".git"]
 # `ignore` 有两类语义（命中即跳过）：
 #   单段名（如 archive）      → 出现在路径任一层即跳过
@@ -76,10 +65,10 @@ llms_txt = false           # 默认是否导出；true 时 `llmwiki export` 不�
 
 ```bash
 mkdir -p docs/raw docs/dist
-llmwiki nav build          # 由目录生成 .pages（P4）
-llmwiki lint               # 体检：目录预算 / 断链 / 孤儿
-llmwiki check-deps         # 需要构建站点时再装 mkdocs
-llmwiki serve start
+brain site nav build       # 由目录生成 docs/.vitepress/sidebar.auto.mts（P4）
+llmwiki lint               # 知识体检：目录预算 / 断链 / 语义（可选）
+brain site check-deps      # 需要构建站点时校验 node + 项目本地 vitepress
+brain site serve start
 ```
 
 ## 四、vitepress 落位（`.gitignore` 必备）

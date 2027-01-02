@@ -1,25 +1,22 @@
 #!/usr/bin/env python3
-"""llmwiki — 知识库体系与文档站 CLI（`llm-wiki` skill）
+"""llmwiki — 知识库治理 CLI（`llm-wiki` skill）
 
 判据见 ../SKILL.md；项目配置见项目根 `.llm-wiki.toml`（模板见 ../TEMPLATE.md）。
 
-本体 **stdlib-only**；`build` / `serve` / `pdf` 三个子命令**调用**外部工具
-（`mkdocs` / `mmdc`），不内嵌。判据类命令（`nav` / `lint` / `drift` / `export`）零依赖。
+本体 **stdlib-only**；`pdf` 子命令**调用**外部工具 `mmdc`，不内嵌。
+`lint` / `drift` / `export` / `move` / `clean` 等知识治理命令零第三方依赖。
+站点构建与导航生成（VitePress）已拆到 brain CLI 的 `site` 域（brain site）。
 
 用法：
-  llmwiki check-deps                    校验 mkdocs 及插件（含主版本硬上限）
-  llmwiki build [--strict]              构建站点
-  llmwiki deploy [目录] [--force]        构建（strict）并部署到目录（默认 <项目根>/dist）
-  llmwiki serve [start|stop|status] [--full] [--with-dates] [--port N]
-  llmwiki nav build                     由目录生成导航 .pages（落实 P4）
-  llmwiki lint [--semantic] [--max N]   体检：目录预算 / 断链 / 孤儿 [＋语义]
+  llmwiki lint [--semantic] [--orphans] [--max N]   体检：目录预算 / 断链 [＋语义/孤儿]
   llmwiki drift                         上游仓演进 vs 我方分析篇的时差
   llmwiki export [--llms-txt] [--out F] 生成 AI 可消费出口
   llmwiki pdf <src> <outdir> <stem>     mermaid → PNG 中转（供 md→pdf）
   llmwiki move <src> <dst>              移动稿件并重算全仓站内相对链接
+  llmwiki clean <dir> [--profile ...]   出口层清洗（默认 dry-run）
 
 项目根定位顺序：`--root` → `LLMWIKI_ROOT` 环境变量 → 向上自动查找。
-自动查找按标记**分轮**（`.llm-wiki.toml` → `mkdocs.yml` → `.git`），避免 monorepo
+自动查找按标记**分轮**（`.llm-wiki.toml` → `.git`），避免 monorepo
 内嵌小仓里锁错根（详 `find_root()`）。
 """
 from __future__ import annotations
@@ -31,8 +28,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
-import urllib.request
 from pathlib import Path
 
 try:
@@ -42,37 +37,26 @@ except ModuleNotFoundError:                      # pragma: no cover
 
 DEFAULTS: dict[str, object] = {
     "site.root": "docs",
-    "site.site_dir": "site",
-    "site.config": "mkdocs.yml",
-    "site.port": 8000,
-    "site.nav_mode": "auto",                     # auto=P4 由目录生成 .pages
-    "site.backend": "mkdocs",                   # 站点后端：mkdocs（默认）| vitepress
     "lint.max_children": 24,
     "lint.broken_links": True,
-    "lint.orphans": True,                        # manual 模式：无人链接且不在 nav 的页面
-    "lint.nav_coverage": True,                   # auto 模式：`.pages` 空 nav 隐藏的页面（可达性）
+    "lint.orphans": False,                       # 孤儿页（无页面链接）检查：默认关（可选）
     "lint.semantic": False,                      # 待确认/过期标记密度（默认关：较慢）
     "lint.ignore": [".tmp", "archive", "node_modules", ".git"],
     "export.llms_txt": False,
 }
-
-#: 站点依赖的**主版本硬上限**：MkDocs 2.0 移除插件系统、重写主题，
-#: 依赖 plugins（search / git-revision-date）与 material 主题的站点不能被升上去。
-MAX_MAJOR = {"mkdocs": 1}
 
 
 # ─────────────────────────── 配置与项目定位 ───────────────────────────
 def find_root(start: Path | None = None) -> Path:
     """向上找项目根，按标记类型**分轮**扫描（近的弱标记不得盖过远的强标记）。
 
-    轮次：① `.llm-wiki.toml`（显式配置）② `docs/.vitepress/`（vitepress 站点目录）
-    ③ `mkdocs.yml`（MkDocs 站点配置）④ `.git`（最后手段）。
-    分轮而非「三者任一即返回」，是为了比赛 monorepo 内嵌小仓：内嵌仓有 `.git` 但
-    通常无配置，若与 `mkdocs.yml` 同权，在小仓子目录里执行就会锁到小仓、静默用错配置。
+    轮次：① `.llm-wiki.toml`（显式配置）② `.git`（最后手段）。
+    分轮而非「任一即返回」，是为了比赛 monorepo 内嵌小仓：内嵌仓有 `.git` 但
+    通常无配置，若与配置同权，在小仓子目录里执行就会锁到小仓、静默用错配置。
     """
     cur = (start or Path.cwd()).resolve()
     candidates = [cur, *cur.parents]
-    for marker in (".llm-wiki.toml", "docs/.vitepress", "mkdocs.yml", ".git"):
+    for marker in (".llm-wiki.toml", ".git"):
         for d in candidates:
             if (d / marker).exists():
                 return d
@@ -90,7 +74,7 @@ def flatten(doc: dict, prefix: str = "") -> dict:
     return out
 
 
-def load_cfg(root: Path, cli_port: int | None = None) -> dict:
+def load_cfg(root: Path) -> dict:
     cfg = dict(DEFAULTS)
     f = root / ".llm-wiki.toml"
     if f.exists():
@@ -98,15 +82,13 @@ def load_cfg(root: Path, cli_port: int | None = None) -> dict:
             die("需要 Python 3.11+ 才能解析 .llm-wiki.toml")
         cfg.update(flatten(tomllib.loads(f.read_text(encoding="utf-8"))))
     cfg["_root"] = root
-    if str(cfg.get("site.backend")) == "vitepress" and ".vitepress" not in cfg["lint.ignore"]:
-        # vitepress 构建产物默认落在 <docs>/.vitepress/dist（知识库根内部），
-        # lint／nav／export 必须自动跳过，否则一次 build 就报 P1 预算。用户若把
-        # site.site_dir 另指到 docs 内部，需自行追加到 lint.ignore。
+    if ".vitepress" not in cfg["lint.ignore"]:
+        # VitePress 构建产物/站点配置默认落在 <docs>/.vitepress（知识库根内部），
+        # lint／export 必须自动跳过，否则一次 build 就报 P1 预算，或把生成的
+        # sidebar.auto.mts / config.mts 当成知识页扫描。
         cfg["lint.ignore"] = [*cfg["lint.ignore"], ".vitepress"]
     cfg["_watch"] = (tomllib.loads(f.read_text(encoding="utf-8"))
                      .get("drift", {}).get("watch", [])) if (tomllib is not None and f.exists()) else []
-    if cli_port:
-        cfg["site.port"] = cli_port
     return cfg
 
 
@@ -123,57 +105,6 @@ def _root_from_env() -> Path | None:
 
 def docs_dir(cfg: dict) -> Path:
     return cfg["_root"] / str(cfg["site.root"])
-
-
-def backend(cfg: dict) -> str:
-    """站点后端：mkdocs（默认）| vitepress。未知值直接 die，不静默回落。"""
-    b = str(cfg.get("site.backend", "mkdocs"))
-    if b not in ("mkdocs", "vitepress"):
-        die(f"site.backend 非法：{b}（仅支持 mkdocs | vitepress）")
-    return b
-
-
-def _vitepress_bin(cfg: dict) -> Path:
-    """项目本地 vitepress 可执行文件；缺失即 die（只认本地，不静默 npx 下载）。"""
-    vp = cfg["_root"] / "node_modules" / ".bin" / "vitepress"
-    if not vp.exists():
-        die("缺少 vitepress（项目本地）：pnpm add -D vitepress vue")
-    return vp
-
-
-def _check_deps_vitepress(cfg: dict) -> int:
-    node = shutil.which("node")
-    if not node:
-        print("缺少依赖: node（先装 Node.js，再 pnpm add -D vitepress vue）")
-        return 1
-    r = subprocess.run([node, "--version"], capture_output=True, text=True)
-    print(f"· node {r.stdout.strip()}")
-    if not (cfg["_root"] / "node_modules" / ".bin" / "vitepress").exists():
-        print("缺少依赖: vitepress（项目本地）：pnpm add -D vitepress vue")
-        return 1
-    print("依赖齐全（node + 项目本地 vitepress）")
-    return 0
-
-
-def _vitepress_build(cfg: dict) -> int:
-    """vitepress 构建（官方 CLI）。注意：vitepress build 默认即 strict 语义
-    （死链即失败），`--strict` 在此无额外含义。"""
-    cmd = [str(_vitepress_bin(cfg)), "build", str(docs_dir(cfg))]
-    print("构建中…", flush=True)
-    rc = subprocess.run(cmd, cwd=cfg["_root"]).returncode
-    if rc != 0:
-        die("构建失败", rc)
-    print(f"已构建: {_build_dist(cfg)}/")
-    return 0
-
-
-def _build_dist(cfg: dict) -> Path:
-    """构建产物目录。mkdocs：`site.site_dir`（默认 `site/`，相对项目根）。
-    vitepress：默认 `<docs>/.vitepress/dist`（官方 outDir 默认）；用户显式配了
-    `site.site_dir` 则以配置为准（须与 `config.mts` 的 outDir 保持一致）。"""
-    if backend(cfg) == "vitepress" and str(cfg["site.site_dir"]) == str(DEFAULTS["site.site_dir"]):
-        return docs_dir(cfg) / ".vitepress" / "dist"
-    return cfg["_root"] / str(cfg["site.site_dir"])
 
 
 def die(msg: str, code: int = 1):
@@ -197,222 +128,6 @@ def skip(rel: Path, cfg: dict) -> bool:
     return False
 
 
-# ─────────────────────────── check-deps / build / serve ───────────────────────────
-DEPS = ["mkdocs", "mkdocs-material", "mkdocs-git-revision-date-localized-plugin"]
-#: `nav build` 产物的唯一消费者——`nav_mode=auto` 时属必需，其他模式仅提示
-NAV_DEPS = ["mkdocs-awesome-pages-plugin"]
-
-
-def _too_new(pkg: str, cap: int) -> str | None:
-    try:
-        import importlib.metadata as md
-        ver = md.version(pkg)
-    except Exception:
-        return None
-    m = re.match(r"(\d+)", ver)
-    if m and int(m.group(1)) > cap:
-        return f"{pkg} {ver} 超出主版本上限 {cap}（{MAX_MAJOR.get(pkg)}）"
-    return None
-
-
-def cmd_check_deps(cfg, a):
-    if backend(cfg) == "vitepress":
-        return _check_deps_vitepress(cfg)
-    auto = str(cfg["site.nav_mode"]) == "auto"
-    deps = DEPS + (NAV_DEPS if auto else [])
-    missing, bad = [], []
-    for pkg in deps:
-        try:
-            import importlib.metadata as md
-            md.version(pkg)
-        except Exception:
-            missing.append(pkg)
-    if not auto:
-        try:
-            import importlib.metadata as md
-            print(f"· nav_mode=manual：{NAV_DEPS[0]} {md.version(NAV_DEPS[0])}（已装，非必需）")
-        except Exception:
-            pass
-    for pkg, cap in MAX_MAJOR.items():
-        if pkg not in missing and (msg := _too_new(pkg, cap)):
-            bad.append(msg)
-    if missing:
-        print(f"缺少依赖: {', '.join(missing)}")
-        print(f"安装: {sys.executable} -m pip install {' '.join(missing)}")
-    for b in bad:
-        print(f"⚠ {b}")
-    if not missing and not bad:
-        print("依赖齐全")
-    return 0 if not missing and not bad else 1
-
-
-def _mkdocs_env(cfg: dict, with_dates: bool = True) -> dict:
-    """mkdocs 运行环境。
-
-    `DOCS_GIT_REVISION` 控制「最后更新日期」插件：**必须 unset 而不是传 \"false\"**
-    ——插件把值当字符串判真假，"false" 也会被当成开（实测坑）。
-    """
-    env = dict(os.environ)
-    if with_dates:
-        env["DOCS_GIT_REVISION"] = "true"
-    else:
-        env.pop("DOCS_GIT_REVISION", None)
-    return env
-
-
-def cmd_build(cfg, a):
-    if backend(cfg) == "vitepress":
-        return _vitepress_build(cfg)
-    cmd = [sys.executable, "-m", "mkdocs", "build",
-           "-f", str(cfg["site.config"])]
-    if a.strict:
-        cmd.append("--strict")
-    print("构建中（约 30–60s，无输出属正常）…", flush=True)
-    rc = subprocess.run(cmd, cwd=cfg["_root"], env=_mkdocs_env(cfg)).returncode
-    if rc != 0:
-        die("构建失败", rc)
-    print(f"已构建: {cfg['site.site_dir']}/")
-    return 0
-
-
-#: 部署标记：目标目录里出现它 = 上次就是本工具写的，重部署无需 `--force`
-DEPLOY_MARKER = ".llmwiki-deploy"
-
-
-def _deploy_dest(cfg: dict, dest: str | None, force: bool) -> tuple[Path, bool]:
-    """返回 `(目标目录, 是否需先清空)`；不合规目标直接 `die()`。
-
-    **绝对拒绝**（`--force` 也不能越过）：文件系统根、`$HOME` 及其祖先、项目根及其祖先；
-    目标落在知识库根或构建产物目录内部（会污染文档／删掉构建源）。
-    目标已存在且非空时：仅当带本工具标记（上次部署）或给了 `--force` 才允许覆盖。
-    """
-    root = cfg["_root"].resolve()
-    target = Path(dest).expanduser().resolve() if dest else (root / "dist")
-    home = Path.home().resolve()
-    docs = docs_dir(cfg).resolve()
-    src = _build_dist(cfg).resolve()
-
-    if target == target.parent:
-        die(f"拒绝：{target} 是文件系统根")
-    for label, p in (("$HOME", home), ("项目根", root)):
-        if target == p or target in p.parents:
-            die(f"拒绝：{target} 是 {label} 本身或其祖先")
-    for label, p in (("知识库根", docs), ("构建产物目录", src)):
-        if target == p or p in target.parents:
-            die(f"拒绝：{target} 在 {label} 内部（{p}）")
-
-    if not target.exists():
-        return target, False
-    if not target.is_dir():
-        die(f"拒绝：{target} 已存在且不是目录")
-    others = [e for e in target.iterdir() if e.name != DEPLOY_MARKER]
-    if (target / DEPLOY_MARKER).exists() or not others:
-        return target, True
-    if not force:
-        die(f"拒绝：{target} 已存在且非空（无 {DEPLOY_MARKER} 标记）；确认要覆盖请加 --force")
-    return target, True
-
-
-def cmd_deploy(cfg, a):
-    """构建（strict）并复制产物到目标目录。"""
-    vp = backend(cfg) == "vitepress"
-    dest, clear = _deploy_dest(cfg, a.dest, a.force)
-    if vp:
-        cmd = [str(_vitepress_bin(cfg)), "build", str(docs_dir(cfg))]
-        print("构建中（vitepress 默认即 strict：死链即失败）…", flush=True)
-        env = None
-    else:
-        cmd = [sys.executable, "-m", "mkdocs", "build", "-f", str(cfg["site.config"]), "--strict"]
-        print("构建中（strict）…", flush=True)
-        env = _mkdocs_env(cfg)
-    if subprocess.run(cmd, cwd=cfg["_root"], env=env).returncode != 0:
-        die("构建失败")
-    src = _build_dist(cfg)
-    if not src.exists():
-        die(f"构建产物不存在：{src}")
-    if clear:
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src, dest, dirs_exist_ok=True)
-    (dest / DEPLOY_MARKER).write_text(f"{src}\n", encoding="utf-8")
-    print(f"✓ 已部署 {src} → {dest}")
-    return 0
-
-
-def _pidfile(cfg: dict) -> Path:
-    return Path(f"/tmp/llmwiki-{cfg['_root'].name}.pid")
-
-
-def _port_alive(port: int) -> int | None:
-    # 注意：`lsof -ti tcp:<port>` 是宽匹配（含客户端）⇒ 会连坐误杀；必须限定 LISTEN。
-    out = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
-                         capture_output=True, text=True).stdout.split()
-    return int(out[0]) if out else None
-
-
-def _wait_ready(port: int, child: subprocess.Popen, timeout: int = 90) -> bool:
-    end = time.time() + timeout
-    while time.time() < end:
-        if child.poll() is not None:
-            return False
-        try:
-            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2)
-            return True
-        except Exception:
-            time.sleep(0.5)
-    return False
-
-
-def cmd_serve(cfg, a):
-    port = int(a.port or cfg["site.port"])
-    action = a.action or "start"
-    if action == "status":
-        pid = _port_alive(port)
-        print(f"运行中: http://127.0.0.1:{port} (pid {pid})" if pid else "未运行")
-        return 0
-    if action == "stop":
-        pid = _port_alive(port)
-        if not pid:
-            print("未运行")
-            return 0
-        os.kill(pid, 15)
-        print(f"已停止 (pid {pid})")
-        return 0
-    # start
-    if _port_alive(port):
-        die(f"端口 {port} 已被占用")
-    if backend(cfg) == "vitepress":
-        cmd = [str(_vitepress_bin(cfg)), "dev", str(docs_dir(cfg)),
-               "--host", "127.0.0.1", "--port", str(port)]
-        env = None
-        if a.full or a.with_dates:
-            print("· --full/--with-dates 是 mkdocs 语义，vitepress dev 常开全量监听，"
-                  "lastUpdated 由 config.mts 控制")
-    else:
-        cmd = [sys.executable, "-m", "mkdocs", "serve",
-               "-f", str(cfg["site.config"]), "-a", f"127.0.0.1:{port}"]
-        if not a.full:
-            cmd.append("--dirty")                 # 增量：改一个 md ~0.2s
-        env = _mkdocs_env(cfg, with_dates=a.with_dates)
-    # 后台服务必须与终端 stdin 脱钩：vitepress dev 监听 stdin 快捷键
-    #（`press h to show help`），继承 stdin 会抢走 shell 的按键
-    #（上下键/history/backspace 假死），退出时还报 `read EIO`。
-    # `start_new_session=True` 让服务自成进程组（与 svc-ops 一致），Ctrl-C 不连坐。
-    log = open(f"/tmp/llmwiki-{cfg['_root'].name}.log", "w")
-    logname = log.name
-    child = subprocess.Popen(cmd, cwd=cfg["_root"], env=env,
-                             stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=subprocess.STDOUT,
-                             start_new_session=True)
-    log.close()  # 子进程已 dup 该 fd，父进程可立即关闭（免泄漏）
-    _pidfile(cfg).write_text(str(child.pid))
-    print(f"启动中… 首次构建约 10–40s（日志 {logname}）")
-    print(f"就绪: http://127.0.0.1:{port}" if _wait_ready(port, child)
-          else "⚠ 超时未就绪，请查看日志")
-    return 0
-
-
-# ─────────────────────────── nav build（P4） ───────────────────────────
 def _h1(path: Path) -> str | None:
     try:
         for ln in path.read_text(encoding="utf-8").splitlines():
@@ -421,254 +136,6 @@ def _h1(path: Path) -> str | None:
     except Exception:
         pass
     return None
-
-
-_NAV_KEY_RE = re.compile(r"^(\s*)nav\s*:\s*(\[\s*\]\s*)?$")
-
-
-def _has_nav_items(lines: list[str], i: int, indent: int) -> bool:
-    """`lines[i]` 是 `nav:` 行时，其后是否存在更深缩进的列表项。"""
-    for ln in lines[i + 1:]:
-        if not ln.strip() or ln.lstrip().startswith("#"):
-            continue
-        return len(ln) - len(ln.lstrip()) > indent and ln.lstrip().startswith("-")
-    return False
-
-
-def _empty_nav_at(text: str) -> int | None:
-    """返回第一处**空 nav** 的行号（`nav: []` 或裸 `nav:` 且无列表项），没有则 `None`。"""
-    lines = text.splitlines()
-    for i, ln in enumerate(lines):
-        m = _NAV_KEY_RE.match(ln)
-        if m and not _has_nav_items(lines, i, len(m.group(1))):
-            return i
-    return None
-
-
-def _drop_empty_nav(text: str) -> str:
-    """删除**空** `nav` 键；非空 `nav` 原样保留（行级处理，不引入 YAML 依赖）。"""
-    lines = text.splitlines()
-    keep = []
-    for i, ln in enumerate(lines):
-        m = _NAV_KEY_RE.match(ln)
-        if m and not _has_nav_items(lines, i, len(m.group(1))):
-            continue
-        keep.append(ln)
-    return "\n".join(keep)
-
-
-def _set_title(text: str, title: str) -> str:
-    """设置顶层 `title` 键：存在即替换，不存在即前置。"""
-    lines = text.splitlines()
-    for i, ln in enumerate(lines):
-        if re.match(r"^title\s*:", ln):
-            lines[i] = f"title: {title}"
-            return "\n".join(lines)
-    return "\n".join([f"title: {title}", *lines])
-
-
-def render_pages(directory: Path) -> str | None:
-    """目录 → `.pages` 应写入的内容；`None` ＝ **不写盘**（交给 awesome-pages 自动列子项）。
-
-    语义要点（P0-2 教训）：`.pages` 里的**空 `nav: []` 会让 awesome-pages 丢弃该目录
-    全部子项**（只有 `meta.nav is None` 才自动列出），因此这里**绝不**用空 nav 当占位。
-    没有 `index.md`（或它没有 H1）时就只剩「去掉空 nav、保留手写键」这一件事，
-    结果为空即返回 `None`，由调用方决定是否删掉存量文件。
-
-    写入是**合并**而非重写：只增改顶层 `title`，只删空 `nav`，其余键（`hide`/`collapse`
-    ／非空 `nav` …）原样保留。
-    """
-    pages = directory / ".pages"
-    text = _drop_empty_nav(pages.read_text(encoding="utf-8") if pages.exists() else "")
-    index = directory / "index.md"
-    if index.exists() and (title := _h1(index)):
-        text = _set_title(text, title)
-    text = text.strip()
-    return text + "\n" if text else None
-
-
-def cmd_nav_build(cfg, a):
-    """为每个目录生成/刷新 `.pages`（MkDocs awesome-pages 插件读），使**目录即导航**。"""
-    if backend(cfg) == "vitepress":
-        return _nav_build_vitepress(cfg, a)
-    root = docs_dir(cfg)
-    if not root.exists():
-        die(f"知识库根不存在：{root}")
-    writes: list[tuple[Path, str]] = []
-    deletes: list[Path] = []
-    for d in sorted([root, *[p for p in root.rglob("*") if p.is_dir()]]):
-        if skip(d.relative_to(root), cfg):
-            continue
-        pages = d / ".pages"
-        body = render_pages(d)
-        if body is None:
-            if pages.exists():            # 存量空 nav（或已空）⇒ 清掉，让子项回到导航
-                deletes.append(pages)
-            continue
-        if not any(f.suffix == ".md" for f in d.iterdir() if f.is_file()):
-            continue                      # 纯容器目录：不为它新建 .pages
-        if pages.exists() and pages.read_text(encoding="utf-8") == body:
-            continue
-        writes.append((pages, body))
-    if deletes:
-        print(f"将清理 {len(deletes)} 个空 nav 的 .pages（其下页面重新回到导航）：")
-        for p in deletes:
-            print(f"  DELETE {p.relative_to(root).as_posix()}")
-        if not a.dry_run:
-            for p in deletes:
-                p.unlink()
-    if a.dry_run:
-        for p, body in writes:
-            print(f"（dry-run）WRITE {p.relative_to(root).as_posix()}  {body.splitlines()[0]}")
-        print(f"（dry-run 结束）计划写 {len(writes)} / 清理 {len(deletes)}")
-        return 0
-    for p, body in writes:
-        p.write_text(body, encoding="utf-8")
-    print(f"✓ 已生成/刷新 {len(writes)} 个 .pages，清理 {len(deletes)} 个空 nav（目录即导航）")
-    return 0
-
-
-#: vitepress 导航产物：全量重写，文件头标明 generated（与 `.pages` 的合并语义不同）
-SIDEBAR_AUTO = "sidebar.auto.mts"
-SIDEBAR_HEADER = ("// 由 `llmwiki nav build` 生成，请勿手改（generated, do not edit）。\n"
-                  "// 在 config.mts 里 `import sidebar from './sidebar.auto.mts'` 后挂到 themeConfig.sidebar。\n")
-
-
-def _vp_link(f: Path, root: Path) -> str:
-    rel = f.relative_to(root)
-    if f.stem == "index":
-        parent = rel.parent.as_posix()
-        return "/" if parent == "." else f"/{parent}/"
-    return "/" + rel.with_suffix("").as_posix()
-
-
-def _vp_dir_title(d: Path) -> str:
-    index = d / "index.md"
-    if index.exists() and (title := _h1(index)):
-        return title
-    return d.name
-
-
-def _vp_has_md(d: Path, root: Path, cfg: dict) -> bool:
-    return any(f.suffix == ".md" and not skip(f.relative_to(root), cfg)
-               for f in d.rglob("*.md"))
-
-
-def _sidebar_items(d: Path, root: Path, cfg: dict) -> list:
-    """目录 → sidebar items：index 链接打头 ＋ md 链接 ＋ 子目录分组（首组展开、其余折叠）。
-
-    去重：子目录分组标题取自其 index H1 时，首项必与分组同名 → 链接上提给分组、删首项
-   （tenant 实证：手写 `dedupeSidebar()` 绕开的即此重复；收敛进生成器）。仅 index 的子目录
-    收为无 items 的带链分组。递归先生效，父组判断时子组已去重。"""
-    items: list = []
-    for f in sorted(d.iterdir()):
-        if not f.is_file() or f.suffix != ".md" or skip(f.relative_to(root), cfg):
-            continue
-        if f.stem == "index":
-            items.insert(0, {"text": _h1(f) or f.stem, "link": _vp_link(f, root)})
-        else:
-            items.append({"text": _h1(f) or f.stem, "link": _vp_link(f, root)})
-    subs = sorted(p for p in d.iterdir()
-                  if p.is_dir() and p.name != ".vitepress"
-                  and not skip(p.relative_to(root), cfg) and _vp_has_md(p, root, cfg))
-    first = True
-    for sub in subs:
-        sub_items = _sidebar_items(sub, root, cfg)
-        if not sub_items:
-            continue
-        title = _vp_dir_title(sub)
-        head, rest = sub_items[0], sub_items[1:]
-        if ("items" not in head and head.get("link")
-                and head.get("text") == title):
-            group: dict = {"text": title, "link": head["link"]}
-            if rest:
-                group["collapsed"] = not first
-                group["items"] = rest
-            items.append(group)
-        else:
-            items.append({"text": title, "collapsed": (not first), "items": sub_items})
-        first = False
-    return items
-
-
-def _sidebar_body(root: Path, cfg: dict) -> tuple:
-    """目录 → (sidebar 对象, sidebar.auto.mts 应写入的全文)。"""
-    import json
-    side: dict = {}
-    for d in sorted([root, *[p for p in root.rglob("*") if p.is_dir()]]):
-        if d.name == ".vitepress" or skip(d.relative_to(root), cfg):
-            continue
-        items = _sidebar_items(d, root, cfg)
-        if not items:
-            continue
-        rel = d.relative_to(root).as_posix()
-        side["/" if rel == "." else f"/{rel}/"] = items
-    return side, SIDEBAR_HEADER + "export default " + json.dumps(side, ensure_ascii=False, indent=2) + "\n"
-
-
-#: vitepress 站点最小脚手架：`config.mts` 缺失时由 `nav build` 生成（幂等：已存在永不动）。
-#: 只给挂载生成物所需的最小可跑配置，项目按需扩展（tenant 实证：无此文件时 sidebar 无处挂载）。
-CONFIG_MTS = """\
-// 由 `llmwiki nav build` 脚手架生成（最小可跑配置，请按项目扩展；已存在永不覆盖）。
-import { defineConfig } from "vitepress"
-import sidebarAuto from "./sidebar.auto.mts"
-
-export default defineConfig({
-  lang: "zh-CN",
-  title: "Docs",
-  description: "",
-  themeConfig: {
-    sidebar: sidebarAuto,
-    lastUpdated: { text: "最后更新" },
-    docFooter: { prev: "上一页", next: "下一页" },
-    outline: { label: "本页目录" },
-  },
-})
-"""
-
-
-def _nav_build_vitepress(cfg, a) -> int:
-    """vitepress 后端：由目录生成 `sidebar.auto.mts`（全量重写）。
-
-    `config.mts` 缺失时顺手脚手架最小配置（已存在永不动）；`dry-run` 播报两文件。"""
-    root = docs_dir(cfg)
-    if not root.exists():
-        die(f"知识库根不存在：{root}")
-    side, body = _sidebar_body(root, cfg)
-    dest = root / ".vitepress" / SIDEBAR_AUTO
-    conf = root / ".vitepress" / "config.mts"
-    rel_dest = dest.relative_to(cfg["_root"]).as_posix()
-    rel_conf = conf.relative_to(cfg["_root"]).as_posix()
-    want_conf = not conf.exists()
-    if a.dry_run:
-        print(f"（dry-run）WRITE {rel_dest}  {len(side)} 个 sidebar key")
-        if want_conf:
-            print(f"（dry-run）WRITE {rel_conf}  最小脚手架（已存在则跳过）")
-        return 0
-    if dest.exists() and dest.read_text(encoding="utf-8") == body and not want_conf:
-        print(f"= {rel_dest} 无变化")
-        return 0
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if want_conf:
-        conf.write_text(CONFIG_MTS, encoding="utf-8")
-        print(f"✓ 已脚手架 {rel_conf}（最小可跑配置，请按项目扩展）")
-    dest.write_text(body, encoding="utf-8")
-    print(f"✓ 已生成 {rel_dest}（{len(side)} 个 sidebar key）")
-    return 0
-
-
-def _lint_sidebar(root: Path, cfg: dict) -> list[str]:
-    """导航可达性（vitepress 版）：`sidebar.auto.mts` 是否存在且新鲜。"""
-    side, body = _sidebar_body(root, cfg)
-    dest = root / ".vitepress" / SIDEBAR_AUTO
-    rel_dest = dest.relative_to(root).as_posix()
-    total = len(_collect_md(root, cfg))
-    if not dest.exists():
-        return [f"[导航] {rel_dest} 缺失（跑 llmwiki nav build 生成，{len(side)} 个 sidebar key／{total} 页）"]
-    if dest.read_text(encoding="utf-8") != body:
-        return [f"[导航] {rel_dest} 已过期（目录变了，跑 llmwiki nav build 刷新）"]
-    print(f"· 导航覆盖 {len(side)} 个 sidebar key／{total} 页")
-    return []
 
 
 # ─────────────────────────── lint ───────────────────────────
@@ -705,103 +172,6 @@ def _lint_links(root: Path, files: list[Path]) -> list[str]:
     return out
 
 
-#: 规范页永不进站，不需被链接——孤儿检查跳过
-_ORPHAN_SKIP = re.compile(r"^(AGENTS|CLAUDE)\.md$")
-
-#: 从 `mkdocs.yml` 的 nav 提取页面路径。三种写法都要认：
-#: `- 标题: 路径.md`（`_NAV_RE`）、裸 `- 路径.md`（`_NAV_BARE_RE`）、
-#: 流式 `nav: [a.md, b.md]`（`_NAV_FLOW_RE`——只认 `nav` 与 `- 标题` 键，
-#: 免得把别的键的流式列表误当页目）。
-_NAV_RE = re.compile(r":\s*(\S+\.md)\s*$", re.M)
-_NAV_BARE_RE = re.compile(r"^\s*-\s+(\S+\.md)\s*$", re.M)
-_NAV_FLOW_RE = re.compile(r"^\s*(?:nav\s*|-\s+\S[^:]*)\s*:\s*\[(.*)\]\s*$", re.M)
-
-
-def _nav_flow_paths(text: str) -> set[str]:
-    out: set[str] = set()
-    for items in _NAV_FLOW_RE.findall(text):
-        for item in items.split(","):
-            item = item.strip().strip("\"'")
-            if item.endswith(".md"):
-                out.add(item)
-    return out
-
-
-def nav_paths(cfg: dict) -> set[str]:
-    """nav 里列出的页面路径（相对知识库根）——列出即算「被引用」。
-
-    判据取**召回优先**：多认几条只会少报几个孤儿，漏认则会把 nav 里明明列出的
-    页面报成孤儿（v0.1.1 的假报警就是这么来的）。
-    """
-    f = cfg["_root"] / str(cfg["site.config"])
-    if not f.exists():
-        return set()
-    text = f.read_text(encoding="utf-8")
-    return (set(_NAV_RE.findall(text)) | set(_NAV_BARE_RE.findall(text))
-            | _nav_flow_paths(text))
-
-
-def _lint_orphans(root: Path, files: list[Path], nav: set[str] | None = None) -> list[str]:
-    nav = nav or set()
-    referenced: set[Path] = set()
-    for f in files:
-        for target in LINK_RE.findall(f.read_text(encoding="utf-8")):
-            if target.startswith(("http", "mailto:", "#", "/")):
-                continue
-            dest = (f.parent / target.split("?")[0]).resolve()
-            referenced.add(dest)
-            if dest.is_dir():
-                referenced.add(dest / "index.md")
-    out = []
-    for f in files:
-        if f.name == "index.md" or _ORPHAN_SKIP.match(f.name):
-            continue
-        if f.relative_to(root).as_posix() in nav:       # nav 列出即算被引用
-            continue
-        if f.resolve() not in referenced:
-            out.append(f"[孤儿] {f.relative_to(root)}（无页面链接它，也不在 nav）")
-    return out
-
-
-def _pages_empty_nav(pages: Path) -> bool:
-    return _empty_nav_at(pages.read_text(encoding="utf-8")) is not None
-
-
-def _lint_nav(root: Path, cfg: dict) -> list[str]:
-    """导航可达性（P0-3）：**仅 `nav_mode=auto`**（由 `cmd_lint` 把关）。
-
-    auto 下「目录即导航」的前提是 `.pages` 不隐藏子项。只报**机械可判**的信号：
-    `.pages` 里的空 `nav`（awesome-pages 会丢弃该目录全部子项）。若是有意隐藏，
-    正解是显式声明（或把目录加入 `lint.ignore`），而不是空 nav。
-
-    manual 模式**不跑**本检查：那时 `mkdocs.yml` 的 `nav` 才是真源，`.pages` 的空
-    nav 可能被 nav 覆盖，报它只会是噪声——那里的可达性由 `_lint_orphans` 守。
-    """
-    out: list[str] = []
-    hidden: set[Path] = set()
-    for pages in sorted(root.rglob(".pages")):
-        d = pages.parent
-        if skip(d.relative_to(root), cfg) or not _pages_empty_nav(pages):
-            continue
-        n = len([p for p in d.rglob("*.md") if not skip(p.relative_to(root), cfg)])
-        hidden.update(p for p in d.rglob("*.md") if not skip(p.relative_to(root), cfg))
-        out.append(f"[导航] {pages.relative_to(root).as_posix()} 的 nav 为空 ⇒ 其下 {n} 个页面"
-                   f"从侧边栏消失（有意隐藏请显式声明，或把该目录加入 lint.ignore）")
-    total = len(_collect_md(root, cfg))
-    print(f"· 导航覆盖 {total - len(hidden)}/{total} 页"
-          f"{f'（{len(hidden)} 页被空 nav 隐藏）' if hidden else ''}")
-    return out
-
-
-def _nav_hint(cfg: dict) -> None:
-    """提示 MkDocs 原生兜底：`validation.nav.omitted_files` 能抓住任何形式的「页面掉出导航」。"""
-    f = cfg["_root"] / str(cfg["site.config"])
-    if not f.exists() or "omitted_files" in f.read_text(encoding="utf-8"):
-        return
-    print("· 提示：可在 mkdocs.yml 声明 `validation.nav.omitted_files`（warn 级），"
-          "让 MkDocs 原生兜住「既不在 nav 也不在 not_in_nav」的页面")
-
-
 def _lint_semantic(root: Path, files: list[Path]) -> list[str]:
     """语义层（启发式）：**待确认/过期标记密度**。
 
@@ -818,6 +188,30 @@ def _lint_semantic(root: Path, files: list[Path]) -> list[str]:
     return out
 
 
+#: 规范页永不进站，不需被链接——孤儿检查跳过
+_ORPHAN_SKIP = re.compile(r"^(AGENTS|CLAUDE)\.md$")
+
+
+def _lint_orphans(root: Path, files: list[Path]) -> list[str]:
+    """孤儿页（可选，默认关）：不被任何页面内链引用、且非 index／规范页。"""
+    referenced: set[Path] = set()
+    for f in files:
+        for target in LINK_RE.findall(f.read_text(encoding="utf-8")):
+            if target.startswith(("http://", "https://", "mailto:", "#", "/")):
+                continue
+            dest = (f.parent / target.split("?")[0]).resolve()
+            referenced.add(dest)
+            if dest.is_dir():
+                referenced.add(dest / "index.md")
+    out = []
+    for f in files:
+        if f.name == "index.md" or _ORPHAN_SKIP.match(f.name):
+            continue
+        if f.resolve() not in referenced:
+            out.append(f"[孤儿] {f.relative_to(root)}（无页面链接它）")
+    return out
+
+
 def cmd_lint(cfg, a):
     root = docs_dir(cfg)
     if not root.exists():
@@ -829,30 +223,16 @@ def cmd_lint(cfg, a):
         problems += _lint_budget(root, cfg, max_children)
     if cfg["lint.broken_links"]:
         problems += _lint_links(root, files)
-    auto = str(cfg["site.nav_mode"]) == "auto"
-    # 孤儿检查与导航可达性检查**按 nav_mode 二选一**：auto 下「目录即导航」，
-    # 「孤儿」判据不适用；manual 下 mkdocs.yml 的 nav 才是真源，`.pages` 的空 nav
-    # 可能被 nav 覆盖，报它只会是噪声。两种模式下总有一条在守导航可达性。
     semantic = bool(a.semantic or cfg["lint.semantic"])
-    if cfg["lint.orphans"]:
-        if auto:
-            print("· nav_mode=auto（P4）：孤儿检查不适用，改为导航可达性检查")
-        else:
-            problems += _lint_orphans(root, files, nav_paths(cfg))
-    elif auto:
-        print("· nav_mode=auto（P4）：孤儿检查已由配置关闭")
-    if auto and cfg["lint.nav_coverage"]:
-        if backend(cfg) == "vitepress":
-            problems += _lint_sidebar(root, cfg)
-        else:
-            problems += _lint_nav(root, cfg)
-            _nav_hint(cfg)
     if semantic:
         problems += _lint_semantic(root, files)
+    orphans = bool(getattr(a, "orphans", False) or cfg["lint.orphans"])
+    if orphans:
+        problems += _lint_orphans(root, files)
     for p in problems:
         print(f"⚠ {p}")
     print(f"—— 扫描 {len(files)} 个 md / 问题 {len(problems)}"
-          f"{'（含语义层）' if semantic else ''}")
+          f"{'（含语义层）' if semantic else ''}{'（含孤儿检查）' if orphans else ''}")
     return 1 if problems else 0
 
 
@@ -1199,32 +579,12 @@ def cmd_clean(cfg, a):
 # ─────────────────────────── 入口 ───────────────────────────
 def build_parser() -> argparse.ArgumentParser:
     """命令面真源——`SKILL.md` §6 的命令表以它为准（测试双向断言）。"""
-    ap = argparse.ArgumentParser(prog="llmwiki", description="知识库体系与文档站 CLI")
+    ap = argparse.ArgumentParser(prog="llmwiki", description="知识库治理 CLI（站点构建由 brain site 提供）")
     ap.add_argument("--root", help="项目根（默认依次取 LLMWIKI_ROOT、向上自动查找）")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("check-deps").set_defaults(fn=cmd_check_deps)
-
-    p = sub.add_parser("build"); p.add_argument("--strict", action="store_true")
-    p.set_defaults(fn=cmd_build)
-
-    p = sub.add_parser("deploy")
-    p.add_argument("dest", nargs="?", help=f"目标目录（默认 <项目根>/dist）")
-    p.add_argument("--force", action="store_true",
-                   help=f"目标已存在且非空、又无 {DEPLOY_MARKER} 标记时，确认覆盖")
-    p.set_defaults(fn=cmd_deploy)
-
-    p = sub.add_parser("serve")
-    p.add_argument("action", nargs="?", choices=["start", "stop", "status"], default="start")
-    p.add_argument("--full", action="store_true", help="全量构建（增删页/改 nav 后用）")
-    p.add_argument("--with-dates", action="store_true", help="预览时也启用最后更新日期（慢）")
-    p.add_argument("--port", type=int)
-    p.set_defaults(fn=cmd_serve)
-
-    p = sub.add_parser("nav"); p.add_argument("action", choices=["build"])
-    p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_nav_build)
-
     p = sub.add_parser("lint"); p.add_argument("--semantic", action="store_true")
+    p.add_argument("--orphans", action="store_true", help="检查无页面内链引用的孤儿页（默认关）")
     p.add_argument("--max", type=int, help="P1 目录预算（覆盖配置）"); p.set_defaults(fn=cmd_lint)
 
     sub.add_parser("drift").set_defaults(fn=cmd_drift)
@@ -1259,7 +619,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
     root = (Path(a.root).expanduser().resolve() if a.root else (_root_from_env() or find_root()))
-    return a.fn(load_cfg(root, getattr(a, "port", None)), a) or 0
+    return a.fn(load_cfg(root), a) or 0
 
 
 if __name__ == "__main__":

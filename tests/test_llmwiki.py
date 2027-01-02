@@ -2,8 +2,8 @@
 """llm-wiki CLI 冒烟测试 —— stdlib `unittest`，零第三方依赖。
 
 CLI 本体是没有 `.py` 后缀的单文件（`llm-wiki/cli/llmwiki`），用 `SourceFileLoader` 载入。
-构建类子命令（`deploy`）通过 monkeypatch `subprocess.run` 隔离，**不要求装 mkdocs**——
-这样 CI 与本地都能跑，且 P0-1（`shutil` 漏 import）这类崩溃会被直接测出。
+仅覆盖知识治理命令（lint / drift / export / pdf / move / clean）；站点工具链
+（build / serve / deploy / nav / check-deps）由 brain CLI 的站点测试单独覆盖。
 
 运行：`python3 -m unittest discover -s tests -v`（需 Python 3.11+，`tomllib`）
 """
@@ -42,26 +42,14 @@ def _load_cli():
 
 wiki = _load_cli()
 
-
-def _version_missing_awesome(name: str) -> str:
-    """假 `importlib.metadata.version`：除 awesome-pages 外都视为已装。"""
-    if name == "mkdocs-awesome-pages-plugin":
-        raise importlib.metadata.PackageNotFoundError(name)
-    return "1.6.0"
-
-
 class Fixture(unittest.TestCase):
-    """最小项目：`docs/` + `mkdocs.yml` + 由 DEFAULTS 生成的配置。"""
-
-    nav_mode = "auto"
+    """最小项目：`docs/` + 由 DEFAULTS 生成的配置。"""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
         (self.root / "docs").mkdir()
-        (self.root / "mkdocs.yml").write_text("site_name: t\n", encoding="utf-8")
         self.cfg = wiki.load_cfg(self.root)
-        self.cfg["site.nav_mode"] = self.nav_mode
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -79,202 +67,66 @@ class Fixture(unittest.TestCase):
         return code, buf.getvalue()
 
 
-# ─────────────────────── M2 · nav build / render_pages ───────────────────────
-class TestRenderPages(Fixture):
-    def test_no_index_returns_none(self):
-        d = self.root / "docs" / "b"
-        d.mkdir()
-        self.assertIsNone(wiki.render_pages(d), "无 index.md 时不得产出 .pages（绝不能用空 nav 占位）")
-
-    def test_index_without_h1_returns_none(self):
-        self.md("b/index.md", "no heading here\n")
-        self.assertIsNone(wiki.render_pages(self.root / "docs" / "b"))
-
-    def test_empty_nav_is_dropped_so_none(self):
-        self.md("b/index.md", "no heading here\n")
-        (self.root / "docs" / "b" / ".pages").write_text("nav: []\n", encoding="utf-8")
-        self.assertIsNone(wiki.render_pages(self.root / "docs" / "b"))
-
-    def test_title_updated_and_handwritten_keys_kept(self):
-        self.md("d/index.md", "# New\n")
-        pages = self.root / "docs" / "d" / ".pages"
-        pages.write_text("title: Old\nhide: true\nnav:\n  - a.md\ncollapse: true\n", encoding="utf-8")
-        self.assertEqual(wiki.render_pages(pages.parent),
-                         "title: New\nhide: true\nnav:\n  - a.md\ncollapse: true\n")
-
-    def test_nonempty_nav_never_dropped(self):
-        self.md("d/index.md", "# D\n")
-        pages = self.root / "docs" / "d" / ".pages"
-        pages.write_text("nav:\n  - a.md\n", encoding="utf-8")
-        self.assertEqual(wiki.render_pages(pages.parent), "title: D\nnav:\n  - a.md\n")
-
-
-class TestNavBuild(Fixture):
-    def test_cleans_legacy_empty_nav_and_writes_title(self):
-        self.md("a/index.md", "# A\n")
-        self.md("a/x.md")
-        self.md("b/c/y.md")
-        legacy = self.root / "docs" / "b" / ".pages"
-        legacy.write_text("nav: []\n", encoding="utf-8")
-
-        code, out = self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=False))
-
-        self.assertEqual(code, 0)
-        self.assertIn("DELETE b/.pages", out)
-        self.assertFalse(legacy.exists(), "存量空 nav 必须被清理（否则其下页面永久掉出导航）")
-        self.assertEqual((self.root / "docs" / "a" / ".pages").read_text(encoding="utf-8"), "title: A\n")
-        self.assertFalse((self.root / "docs" / "b" / ".pages").exists())
-
-    def test_dry_run_touches_nothing(self):
-        self.md("b/c/y.md")
-        legacy = self.root / "docs" / "b" / ".pages"
-        legacy.write_text("nav: []\n", encoding="utf-8")
-        code, out = self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=True))
-        self.assertEqual(code, 0)
-        self.assertIn("DELETE b/.pages", out)
-        self.assertTrue(legacy.exists())
-        self.assertEqual(legacy.read_text(encoding="utf-8"), "nav: []\n")
-
-    def test_idempotent(self):
-        self.md("a/index.md", "# A\n")
-        self.md("a/x.md")
-        self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=False))
-        _, out = self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=False))
-        self.assertIn("已生成/刷新 0 个", out)
-
-
-# ─────────────────────── M3 · lint 导航可达性 ───────────────────────
-class TestLintNavCoverage(Fixture):
-    def test_reports_hidden_pages(self):
-        self.md("a/x.md")
-        self.md("b/c/y.md")
-        (self.root / "docs" / "b" / ".pages").write_text("nav: []\n", encoding="utf-8")
-        code, out = self.run_cli(wiki.cmd_lint, Namespace(semantic=False, max=None))
-        self.assertEqual(code, 1)
-        self.assertIn("[导航] b/.pages 的 nav 为空", out)
-        self.assertIn("导航覆盖 1/2 页", out)
-
-    def test_clean_fixture_is_green(self):
-        self.md("a/x.md")
+# ─────────────────────── lint（知识侧：预算/断链/语义） ───────────────────────
+class TestLint(Fixture):
+    def test_clean_tree_passes(self):
+        self.md("index.md", "# 首页\n")
         code, out = self.run_cli(wiki.cmd_lint, Namespace(semantic=False, max=None))
         self.assertEqual(code, 0, out)
         self.assertIn("问题 0", out)
 
-    def test_switch_off_disables_check(self):
-        self.md("a/x.md")
-        self.md("b/c/y.md")
-        (self.root / "docs" / "b" / ".pages").write_text("nav: []\n", encoding="utf-8")
-        self.cfg["lint.nav_coverage"] = False
-        code, _ = self.run_cli(wiki.cmd_lint, Namespace(semantic=False, max=None))
-        self.assertEqual(code, 0)
-
-    def test_manual_mode_keeps_orphan_check(self):
-        self.md("a/x.md")
-        self.cfg["site.nav_mode"] = "manual"
+    def test_budget_and_broken_link(self):
+        self.md("index.md", "[broken](missing.md)\n")
+        for i in range(25):
+            self.md(f"children/c{i:02d}.md", "# c\n")
         code, out = self.run_cli(wiki.cmd_lint, Namespace(semantic=False, max=None))
-        self.assertEqual(code, 1)
-        self.assertIn("[孤儿]", out)
-
-    def test_nav_coverage_is_auto_only(self):
-        """manual 下 `mkdocs.yml` 的 nav 才是真源，`.pages` 的空 nav 可能被它覆盖。"""
-        self.md("a/x.md")
-        (self.root / "mkdocs.yml").write_text(
-            "site_name: t\nnav:\n  - x: a/x.md\n", encoding="utf-8")
-        self.cfg["site.nav_mode"] = "manual"
-        (self.root / "docs" / "b").mkdir()
-        (self.root / "docs" / "b" / ".pages").write_text("nav: []\n", encoding="utf-8")
-        code, out = self.run_cli(wiki.cmd_lint, Namespace(semantic=False, max=None))
-        self.assertNotIn("[导航]", out)
-        self.assertEqual(code, 0, out)
-
-
-# ─────────────────────── M1 · deploy ───────────────────────
-class TestDeploy(Fixture):
-    def _ns(self, dest=None, force=False):
-        return Namespace(dest=dest, force=force)
-
-    def test_rejects_root_home_and_project_paths(self):
-        home = str(Path.home())
-        for dest in ("/", home, str(self.root), str(self.root / "docs"), str(self.root / "site")):
-            with self.subTest(dest=dest), self.assertRaises(SystemExit):
-                with contextlib.redirect_stderr(io.StringIO()):
-                    wiki.cmd_deploy(self.cfg, self._ns(dest))
-
-    def test_rejects_nonempty_without_marker(self):
-        junk = self.root / "out"
-        junk.mkdir()
-        (junk / "keepme").write_text("x", encoding="utf-8")
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            wiki.cmd_deploy(self.cfg, self._ns(str(junk)))
-        self.assertTrue((junk / "keepme").exists(), "被拒绝时不得删除任何东西")
-
-    def test_copies_marks_and_redeploys(self):
-        out = self.root / "out"
-        with mock.patch.object(wiki.subprocess, "run", lambda *a, **k: mock.Mock(returncode=0)):
-            (self.root / "site").mkdir()
-            (self.root / "site" / "index.html").write_text("<html/>", encoding="utf-8")
-            code, _ = self.run_cli(wiki.cmd_deploy, self._ns(str(out)))
-            self.assertEqual(code, 0)
-            self.assertTrue((out / "index.html").exists())
-            self.assertTrue((out / wiki.DEPLOY_MARKER).exists())
-            (out / "stale.html").write_text("old", encoding="utf-8")
-            code, _ = self.run_cli(wiki.cmd_deploy, self._ns(str(out)))   # 有标记 ⇒ 无需 --force
-            self.assertEqual(code, 0)
-            self.assertFalse((out / "stale.html").exists())
-
-    def test_force_overwrites_foreign_dir(self):
-        out = self.root / "out"
-        out.mkdir()
-        (out / "junk").write_text("x", encoding="utf-8")
-        with mock.patch.object(wiki.subprocess, "run", lambda *a, **k: mock.Mock(returncode=0)):
-            (self.root / "site").mkdir()
-            code, _ = self.run_cli(wiki.cmd_deploy, self._ns(str(out), force=True))
-        self.assertEqual(code, 0)
-        self.assertFalse((out / "junk").exists())
-
-    def test_build_failure_leaves_dest_untouched(self):
-        out = self.root / "out"
-        with mock.patch.object(wiki.subprocess, "run", lambda *a, **k: mock.Mock(returncode=2)):
-            with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()), \
-                    contextlib.redirect_stderr(io.StringIO()):
-                wiki.cmd_deploy(self.cfg, self._ns(str(out)))
-        self.assertFalse(out.exists())
-
-    def test_default_dest_is_project_dist(self):
-        with mock.patch.object(wiki.subprocess, "run", lambda *a, **k: mock.Mock(returncode=0)):
-            (self.root / "site").mkdir()
-            code, out_txt = self.run_cli(wiki.cmd_deploy, self._ns(None))
-        self.assertEqual(code, 0)
-        self.assertIn(str(self.root / "dist"), out_txt)
-
-
-# ─────────────────────── M3⑤ · check-deps 按 nav_mode 分档 ───────────────────────
-class TestCheckDeps(Fixture):
-    def test_auto_treats_awesome_pages_as_required(self):
-        self.cfg["site.nav_mode"] = "auto"
-        with mock.patch.object(importlib.metadata, "version", _version_missing_awesome):
-            code, out = self.run_cli(wiki.cmd_check_deps, Namespace())
         self.assertEqual(code, 1, out)
-        self.assertIn("缺少依赖", out)
-        self.assertIn("mkdocs-awesome-pages-plugin", out)
+        self.assertIn("[P1]", out)
+        self.assertIn("[断链]", out)
 
-    def test_manual_ignores_missing_awesome_pages(self):
-        self.cfg["site.nav_mode"] = "manual"
-        with mock.patch.object(importlib.metadata, "version", _version_missing_awesome):
-            code, out = self.run_cli(wiki.cmd_check_deps, Namespace())
+    def test_semantic_is_opt_in(self):
+        self.md("index.md", "# x\n待确认 TODO FIXME\n")
+        code, out = self.run_cli(wiki.cmd_lint, Namespace(semantic=False, max=None))
         self.assertEqual(code, 0, out)
-        self.assertNotIn("缺少依赖", out)
+        code, out = self.run_cli(wiki.cmd_lint, Namespace(semantic=True, max=None))
+        self.assertEqual(code, 1, out)
+        self.assertIn("[过时]", out)
 
-    def test_manual_hints_when_awesome_pages_installed(self):
-        self.cfg["site.nav_mode"] = "manual"
-        with mock.patch.object(importlib.metadata, "version", lambda name: "1.6.0"):
-            code, out = self.run_cli(wiki.cmd_check_deps, Namespace())
+    def test_orphans_is_opt_in_and_link_graph_only(self):
+        self.md("index.md", "# 首页\n")
+        self.md("orphan.md", "# 孤立页\n")
+        self.md("linked.md", "# 被链接\n")
+        self.md("index.md", "# 首页\n见 [linked](linked.md)\n")
+        code, out = self.run_cli(wiki.cmd_lint, Namespace(semantic=False, max=None))
         self.assertEqual(code, 0, out)
-        self.assertIn("非必需", out)
+        code, out = self.run_cli(wiki.cmd_lint, Namespace(semantic=False, orphans=True, max=None))
+        self.assertEqual(code, 1, out)
+        self.assertIn("[孤儿] orphan.md", out)
+        self.assertNotIn("[孤儿] linked.md", out)
 
-    def test_dependency_constants_are_disjoint(self):
-        self.assertIn("mkdocs-awesome-pages-plugin", wiki.NAV_DEPS)
-        self.assertNotIn("mkdocs-awesome-pages-plugin", wiki.DEPS)
+    def test_vitepress_dir_is_auto_ignored(self):
+        self.md("index.md", "# 首页\n")
+        self.md(".vitepress/cache/sidebar.md", "# generated\n")
+        self.assertTrue(wiki.skip(Path(".vitepress/cache/sidebar.md"), self.cfg))
+        code, out = self.run_cli(wiki.cmd_lint, Namespace(semantic=False, max=None))
+        self.assertEqual(code, 0, out)
+        self.assertIn("扫描 1 个 md", out)
+
+    def test_site_commands_are_removed(self):
+        ap = wiki.build_parser()
+        sub = next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
+        self.assertEqual(set(sub.choices),
+                         {"lint", "drift", "export", "pdf", "clean", "move"})
+        for cmd in ("build", "deploy", "serve", "nav", "check-deps"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                ap.parse_args([cmd])
+
+    def test_defaults_drop_site_backend_and_nav_flags(self):
+        self.assertNotIn("site.backend", wiki.DEFAULTS)
+        self.assertNotIn("site.nav_mode", wiki.DEFAULTS)
+        self.assertIs(wiki.DEFAULTS["lint.orphans"], False)
+        self.assertNotIn("lint.nav_coverage", wiki.DEFAULTS)
+        self.assertEqual(wiki.DEFAULTS["site.root"], "docs")
 
 
 # ─────────────────────── lint.ignore 的两类语义 ───────────────────────
@@ -292,19 +144,12 @@ class TestSkip(Fixture):
             self.assertFalse(wiki.skip(Path(rel), self.cfg), rel)
 
 
-# ─────────────────────── 装配（parse + load_cfg） ───────────────────────
-class TestWiring(Fixture):
-    def test_check_deps_requires_awesome_pages_only_in_auto(self):
-        self.assertIn("mkdocs-awesome-pages-plugin", wiki.NAV_DEPS)
-        self.assertNotIn("mkdocs-awesome-pages-plugin", wiki.DEPS)
-
-
 # ─────────────── M9 · find_root 分轮定位 ───────────────
 class TestFindRoot(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
-        (self.root / "mkdocs.yml").write_text("site_name: t\n", encoding="utf-8")
+        (self.root / ".llm-wiki.toml").write_text("[site]\n", encoding="utf-8")
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -313,16 +158,14 @@ class TestFindRoot(unittest.TestCase):
         embedded = self.root / "vendor" / "sub"
         (embedded / ".git").mkdir(parents=True)
         self.assertEqual(wiki.find_root(embedded), self.root,
-                         "monorepo 内嵌小仓（有 .git 无配置）不得盖过外层站点配置")
+                         "monorepo 内嵌小仓（有 .git 无配置）不得盖过外层知识库配置")
 
     def test_config_above_beats_nearer_git(self):
-        (self.root / ".llm-wiki.toml").write_text("[site]\n", encoding="utf-8")
         near = self.root / "a" / "b"
         (near / ".git").mkdir(parents=True)
         self.assertEqual(wiki.find_root(near), self.root)
 
     def test_nearer_config_wins(self):
-        (self.root / ".llm-wiki.toml").write_text("[site]\n", encoding="utf-8")
         near = self.root / "a"
         near.mkdir()
         (near / ".llm-wiki.toml").write_text("[site]\n", encoding="utf-8")
@@ -422,8 +265,8 @@ class TestDocContract(unittest.TestCase):
     def test_unsafe_semantics_flags_exist(self):
         """表里不复述旗标，但有写入/删除语义的命令必须真有预演或确认旗标。"""
         sub = self._subparsers()
-        self.assertIn("--force", {o for a in sub["deploy"]._actions for o in a.option_strings})
-        self.assertIn("--dry-run", {o for a in sub["nav"]._actions for o in a.option_strings})
+        self.assertIn("--apply", {o for a in sub["clean"]._actions for o in a.option_strings})
+        self.assertIn("--dry-run", {o for a in sub["move"]._actions for o in a.option_strings})
 
     def test_template_lint_keys_agree_with_defaults(self):
         block = TEMPLATE_MD.read_text(encoding="utf-8").split("[lint]", 1)[1].split("\n[", 1)[0]
@@ -431,6 +274,11 @@ class TestDocContract(unittest.TestCase):
         defaults = {k.split(".", 1)[1] for k in wiki.DEFAULTS if k.startswith("lint.")}
         self.assertEqual(defaults, template,
                          "TEMPLATE.md 的 [lint] 段与 DEFAULTS 的 lint.* 键必须双向一致")
+
+    def test_template_drops_site_nav_flags(self):
+        text = TEMPLATE_MD.read_text(encoding="utf-8")
+        for key in ("nav_mode", "nav_coverage"):
+            self.assertNotIn(key, text, f"TEMPLATE.md 不应再声明站点/导航字段 {key}")
 
     def test_template_pdf_theme_keys_match_builtin_map(self):
         block = (TEMPLATE_MD.read_text(encoding="utf-8")
@@ -450,34 +298,6 @@ class TestDocContract(unittest.TestCase):
             assert m is not None
             return m.group(1).strip()
         self.assertEqual(desc(ROOT_MD), desc(SKILL_MD))
-
-
-# ─────────────── M11 · nav_paths 认裸形式 ───────────────
-class TestNavPaths(Fixture):
-    def test_prefixed_and_bare_forms(self):
-        (self.root / "mkdocs.yml").write_text(
-            "site_name: t\nnav:\n  - 首页: index.md\n  - bare.md\n  - nested/page.md\n",
-            encoding="utf-8")
-        self.assertEqual(wiki.nav_paths(self.cfg), {"index.md", "bare.md", "nested/page.md"})
-
-    def test_missing_config_returns_empty(self):
-        (self.root / "mkdocs.yml").unlink()
-        self.assertEqual(wiki.nav_paths(self.cfg), set())
-
-    def test_flow_style_nav(self):
-        (self.root / "mkdocs.yml").write_text(
-            "site_name: t\nnav: [index.md, guide/setup.md]\n", encoding="utf-8")
-        self.assertEqual(wiki.nav_paths(self.cfg), {"index.md", "guide/setup.md"})
-
-    def test_flow_style_nav_under_section(self):
-        (self.root / "mkdocs.yml").write_text(
-            "site_name: t\nnav:\n  - Guide: [a.md, b.md]\n", encoding="utf-8")
-        self.assertEqual(wiki.nav_paths(self.cfg), {"a.md", "b.md"})
-
-    def test_unrelated_flow_key_is_not_treated_as_nav(self):
-        (self.root / "mkdocs.yml").write_text(
-            "site_name: t\nplugins: [search.md]\n", encoding="utf-8")
-        self.assertEqual(wiki.nav_paths(self.cfg), set())
 
 
 # ─────────────── M13 · drift 限定上游子路径 ───────────────
@@ -541,222 +361,6 @@ class TestDrift(Fixture):
         code, out = self.run_cli(wiki.cmd_drift, Namespace())
         self.assertEqual(code, 0)
         self.assertIn("未配置 drift.watch", out)
-
-
-# ─────────────────────── 09 · vitepress backend 分发 ───────────────────────
-class VitepressFixture(Fixture):
-    def setUp(self):
-        super().setUp()
-        self.cfg["site.backend"] = "vitepress"
-        vpbin = self.root / "node_modules" / ".bin"
-        vpbin.mkdir(parents=True)
-        (vpbin / "vitepress").write_text("#!/bin/sh\n", encoding="utf-8")
-
-    def _ok_run(self, seen):
-        def fake_run(cmd, **k):
-            seen["cmd"] = cmd
-            return mock.Mock(returncode=0, stdout="v22.0.0\n")
-        return mock.patch.object(wiki.subprocess, "run", fake_run)
-
-    def _ns(self, **kw):
-        return Namespace(**kw)
-
-
-class TestVitepressBackend(VitepressFixture):
-    def test_default_backend_is_mkdocs(self):
-        cfg = wiki.load_cfg(self.root)
-        self.assertEqual(wiki.backend(cfg), "mkdocs")
-        self.assertEqual(wiki._build_dist(cfg), self.root / "site")
-
-    def test_invalid_backend_dies(self):
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            wiki.backend({"site.backend": "hugo"})
-
-    def test_vitepress_dist_default(self):
-        self.assertEqual(wiki._build_dist(self.cfg),
-                         self.root / "docs" / ".vitepress" / "dist")
-
-    def test_vitepress_dist_respects_override(self):
-        self.cfg["site.site_dir"] = "out"
-        self.assertEqual(wiki._build_dist(self.cfg), self.root / "out")
-
-    def test_check_deps_ok(self):
-        seen = {}
-        with mock.patch.object(wiki.shutil, "which", lambda *a, **k: "/usr/bin/node"), \
-                self._ok_run(seen):
-            code, out = self.run_cli(wiki.cmd_check_deps, Namespace())
-        self.assertEqual(code, 0, out)
-        self.assertIn("依赖齐全", out)
-
-    def test_check_deps_missing_node(self):
-        with mock.patch.object(wiki.shutil, "which", lambda *a, **k: None):
-            code, out = self.run_cli(wiki.cmd_check_deps, Namespace())
-        self.assertEqual(code, 1)
-
-    def test_check_deps_missing_pkg(self):
-        (self.root / "node_modules" / ".bin" / "vitepress").unlink()
-        with mock.patch.object(wiki.shutil, "which", lambda *a, **k: "/usr/bin/node"), \
-                self._ok_run({}):
-            code, out = self.run_cli(wiki.cmd_check_deps, Namespace())
-        self.assertEqual(code, 1)
-        self.assertIn("pnpm add -D vitepress", out)
-
-    def test_build_assembles_official_cli(self):
-        seen = {}
-        with self._ok_run(seen):
-            code, out = self.run_cli(wiki.cmd_build, Namespace(strict=False))
-        self.assertEqual(code, 0, out)
-        self.assertEqual(seen["cmd"][:2],
-                         [str(self.root / "node_modules" / ".bin" / "vitepress"), "build"])
-        self.assertEqual(seen["cmd"][2], str(self.root / "docs"))
-        self.assertIn(".vitepress/dist", out)
-
-    def test_deploy_uses_vitepress_dist(self):
-        dist = self.root / "docs" / ".vitepress" / "dist"
-        dist.mkdir(parents=True)
-        (dist / "index.html").write_text("<html/>", encoding="utf-8")
-        seen = {}
-        with self._ok_run(seen):
-            code, _ = self.run_cli(wiki.cmd_deploy, Namespace(dest=None, force=False))
-        self.assertEqual(code, 0)
-        self.assertTrue((self.root / "dist" / "index.html").exists())
-        self.assertEqual(seen["cmd"][1], "build")
-
-    def test_deploy_rejects_vitepress_dist_inside(self):
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            wiki.cmd_deploy(self.cfg, Namespace(
-                dest=str(self.root / "docs" / ".vitepress" / "dist"), force=True))
-
-
-# ─────────────────────── 09 · nav build → sidebar.auto.mts ───────────────────────
-class NavVitepressFixture(VitepressFixture):
-    def setUp(self):
-        super().setUp()
-        self.md("index.md", "# Home\n")
-        self.md("guide/index.md", "# 指南\n")
-        self.md("guide/a.md", "# A\n")
-        self.md("guide/b.md", "正文无标题\n")
-        self.md("guide/sub/index.md", "# 子\n")
-        self.md("guide/sub/c.md", "# C\n")
-        self.md("guide/sub2/z.md", "# Z\n")
-        (self.root / "docs" / "empty").mkdir()
-        vp = self.root / "docs" / ".vitepress"
-        vp.mkdir()
-        (vp / "config.mts").write_text("export default {}\n", encoding="utf-8")
-
-    def _side(self):
-        import json
-        code, out = self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=False))
-        self.assertEqual(code, 0, out)
-        text = (self.root / "docs" / ".vitepress" / "sidebar.auto.mts").read_text(encoding="utf-8")
-        self.assertIn("generated, do not edit", text)
-        return json.loads(text.split("export default ", 1)[1])
-
-
-class TestNavVitepress(NavVitepressFixture):
-    def test_builds_sidebar_keys(self):
-        side = self._side()
-        self.assertEqual(set(side), {"/", "/guide/", "/guide/sub/", "/guide/sub2/"})
-        self.assertNotIn("/empty/", side)
-
-    def test_index_links_and_titles(self):
-        side = self._side()
-        guide = side["/guide/"]
-        self.assertEqual(guide[0], {"text": "指南", "link": "/guide/"})
-        by_link = {i["link"]: i["text"] for i in guide if "link" in i}
-        self.assertEqual(by_link["/guide/a"], "A")
-        self.assertEqual(by_link["/guide/b"], "b", "无 H1 时回落文件名")
-        self.assertEqual(side["/"][0], {"text": "Home", "link": "/"})
-
-    def test_subdir_group_collapsed_rule(self):
-        side = self._side()
-        groups = [i for i in side["/guide/"] if "items" in i]
-        self.assertEqual([g["text"] for g in groups], ["子", "sub2"])
-        self.assertFalse(groups[0]["collapsed"], "首组展开")
-        self.assertTrue(groups[1]["collapsed"], "其余折叠")
-        # 去重（tenant 回流）：分组标题与 index 首项同名时链接上提分组、首项删除
-        self.assertEqual(groups[0]["link"], "/guide/sub/")
-        self.assertEqual(groups[0]["items"][0], {"text": "C", "link": "/guide/sub/c"})
-
-    def test_dry_run_writes_nothing(self):
-        code, out = self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=True))
-        self.assertEqual(code, 0, out)
-        self.assertFalse((self.root / "docs" / ".vitepress" / "sidebar.auto.mts").exists())
-
-    def test_idempotent(self):
-        self._side()
-        code, out = self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=False))
-        self.assertEqual(code, 0)
-        self.assertIn("无变化", out)
-
-    def test_config_scaffold_on_missing(self):
-        conf = self.root / "docs" / ".vitepress" / "config.mts"
-        conf.unlink()  # fixture 自带占位 config，删掉才测得到脚手架分支
-        self.assertFalse(conf.exists())
-        code, out = self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=False))
-        self.assertEqual(code, 0, out)
-        self.assertIn("脚手架", out)
-        text = conf.read_text(encoding="utf-8")
-        self.assertIn("sidebar.auto.mts", text)
-        self.assertIn("sidebar: sidebarAuto", text)
-
-    def test_config_never_overwritten(self):
-        conf = self.root / "docs" / ".vitepress" / "config.mts"
-        conf.write_text("// 手写定制\n", encoding="utf-8")
-        code, out = self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=False))
-        self.assertEqual(code, 0, out)
-        self.assertEqual(conf.read_text(encoding="utf-8"), "// 手写定制\n")
-
-    def test_dry_run_reports_config(self):
-        (self.root / "docs" / ".vitepress" / "config.mts").unlink()
-        code, out = self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=True))
-        self.assertEqual(code, 0, out)
-        self.assertIn("config.mts", out)
-        self.assertFalse((self.root / "docs" / ".vitepress" / "sidebar.auto.mts").exists())
-
-
-class TestLintSidebar(NavVitepressFixture):
-    def _lint(self):
-        return self.run_cli(wiki.cmd_lint, Namespace(semantic=False, max=None))
-
-    def test_missing_sidebar_reported(self):
-        code, out = self._lint()
-        self.assertEqual(code, 1)
-        self.assertIn("[导航] .vitepress/sidebar.auto.mts 缺失", out)
-
-    def test_fresh_sidebar_is_green(self):
-        self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=False))
-        code, out = self._lint()
-        self.assertEqual(code, 0, out)
-        self.assertIn("导航覆盖", out)
-
-    def test_stale_sidebar_reported(self):
-        self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=False))
-        self.md("guide/new.md", "# New\n")
-        code, out = self._lint()
-        self.assertEqual(code, 1)
-        self.assertIn("已过期", out)
-
-    def test_switch_off_disables_check(self):
-        self.cfg["lint.nav_coverage"] = False
-        code, out = self._lint()
-        self.assertEqual(code, 0, out)
-
-    def test_build_output_auto_ignored(self):
-        self.assertNotIn(".vitepress", wiki.load_cfg(self.root)["lint.ignore"])
-        (self.root / ".llm-wiki.toml").write_text(
-            '[site]\nbackend = "vitepress"\n', encoding="utf-8")
-        self.cfg = wiki.load_cfg(self.root)
-        self.assertIn(".vitepress", self.cfg["lint.ignore"])
-        assets = self.root / "docs" / ".vitepress" / "dist" / "assets"
-        assets.mkdir(parents=True)
-        for i in range(30):
-            (assets / f"f{i}.js").write_text("x", encoding="utf-8")
-        self.run_cli(wiki.cmd_nav_build, Namespace(dry_run=False))
-        code, out = self._lint()
-        self.assertEqual(code, 0, out)
-        self.assertNotIn(".vitepress/dist", out)
-
 
 class MoveTests(unittest.TestCase):
     """`llmwiki move`：移动稿件并重算站内相对链接。
